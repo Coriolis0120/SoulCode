@@ -577,7 +577,11 @@ class SimpleClaudeBot:
             "echo": echo_id
         }
 
-        await self.ws.send(json.dumps(payload))
+        try:
+            await self.ws.send(json.dumps(payload))
+        except Exception as e:
+            print(f"❌ WebSocket 发送失败: {e}")
+            return {"status": "failed", "error": str(e)}
 
         # 等待响应（从对应的队列中获取）
         try:
@@ -589,6 +593,36 @@ class SimpleClaudeBot:
         except asyncio.TimeoutError:
             print(f"⚠️ API 请求超时: {action}")
             return {"status": "failed", "error": "timeout"}
+        except Exception as e:
+            print(f"❌ API 请求异常: {e}")
+            return {"status": "failed", "error": str(e)}
+
+    async def send_api_with_retry(self, action: str, params: dict = None, timeout: float = 30.0, max_retries: int = 3) -> dict:
+        """
+        发送 API 请求并等待响应（带重试）
+
+        适用于关键操作，如发送消息
+        """
+        last_error = None
+
+        for attempt in range(max_retries):
+            result = await self.send_api(action, params, timeout)
+
+            if result.get("status") != "failed":
+                return result
+
+            last_error = result.get("error", "unknown")
+
+            if attempt < max_retries - 1:
+                # 非超时错误不重试
+                if last_error != "timeout":
+                    break
+
+                wait_time = 1 * (attempt + 1)  # 1s, 2s, 3s
+                print(f"🔄 API 请求失败，{wait_time}秒后重试 ({attempt + 1}/{max_retries}): {action}")
+                await asyncio.sleep(wait_time)
+
+        return {"status": "failed", "error": f"重试 {max_retries} 次后仍失败: {last_error}"}
 
     async def get_reply_content(self, message_id: str) -> str:
         """通过消息 ID 获取被引用消息的内容"""
@@ -625,7 +659,7 @@ class SimpleClaudeBot:
             while len(part) > MAX_MESSAGE_LENGTH:
                 chunk = part[:MAX_MESSAGE_LENGTH]
                 part = part[MAX_MESSAGE_LENGTH:]
-                result = await self.send_api("send_private_msg", {
+                result = await self.send_api_with_retry("send_private_msg", {
                     "user_id": int(user_id),
                     "message": chunk
                 })
@@ -634,7 +668,7 @@ class SimpleClaudeBot:
                 await asyncio.sleep(0.3)
 
             if part:
-                result = await self.send_api("send_private_msg", {
+                result = await self.send_api_with_retry("send_private_msg", {
                     "user_id": int(user_id),
                     "message": part
                 })
@@ -663,14 +697,14 @@ class SimpleClaudeBot:
             while len(part) > MAX_MESSAGE_LENGTH:
                 chunk = part[:MAX_MESSAGE_LENGTH]
                 part = part[MAX_MESSAGE_LENGTH:]
-                await self.send_api("send_group_msg", {
+                await self.send_api_with_retry("send_group_msg", {
                     "group_id": int(group_id),
                     "message": chunk
                 })
                 await asyncio.sleep(0.3)
 
             if part:
-                await self.send_api("send_group_msg", {
+                await self.send_api_with_retry("send_group_msg", {
                     "group_id": int(group_id),
                     "message": part
                 })
@@ -1640,35 +1674,77 @@ SOUL.md 是你的专属人格设定文件，可以定义：
                 await asyncio.sleep(0.1)
 
     async def run(self):
-        """运行 Bot"""
+        """运行 Bot（带自动重连）"""
         print(f"🤖 Claude Code Bot 启动中...")
         print(f"📡 连接到: {self.ws_url}")
         print(f"📁 工作目录: {CLAUDE_WORKSPACE}")
         print(f"🔐 白名单: {ALLOWED_USERS if ALLOWED_USERS else '允许所有用户'}")
 
-        try:
-            async with websockets.connect(self.ws_url) as ws:
-                self.ws = ws
-                print("✅ WebSocket 连接成功")
+        # 重连配置
+        max_retries = 10
+        retry_delay = 5  # 初始重连延迟（秒）
+        retry_count = 0
 
-                # 启动后台任务
-                dispatcher_task = asyncio.create_task(self.message_dispatcher())
-                processor_task = asyncio.create_task(self.event_processor())
-                scheduler_task = asyncio.create_task(self.scheduler.start_scheduler())
+        while True:
+            try:
+                async with websockets.connect(
+                    self.ws_url,
+                    ping_interval=30,
+                    ping_timeout=10,
+                    close_timeout=5
+                ) as ws:
+                    self.ws = ws
+                    retry_count = 0  # 重置重试计数
+                    retry_delay = 5  # 重置延迟
+                    print("✅ WebSocket 连接成功")
 
-                # 启动话题触发器（主动聊天）
-                tasks = [dispatcher_task, processor_task, scheduler_task]
-                if self.topic_trigger:
-                    topic_task = asyncio.create_task(self.topic_trigger.start())
-                    tasks.append(topic_task)
-                    print("🎯 话题触发器已启用")
+                    # 启动后台任务
+                    dispatcher_task = asyncio.create_task(self.message_dispatcher())
+                    processor_task = asyncio.create_task(self.event_processor())
+                    scheduler_task = asyncio.create_task(self.scheduler.start_scheduler())
 
-                # 等待任务完成（实际上会一直运行）
-                await asyncio.gather(*tasks)
+                    # 启动话题触发器（主动聊天）
+                    tasks = [dispatcher_task, processor_task, scheduler_task]
+                    if self.topic_trigger:
+                        topic_task = asyncio.create_task(self.topic_trigger.start())
+                        tasks.append(topic_task)
+                        print("🎯 话题触发器已启用")
 
-        except Exception as e:
-            print(f"❌ 连接错误: {e}")
-            raise
+                    # 等待任务完成（实际上会一直运行）
+                    await asyncio.gather(*tasks)
+
+            except websockets.ConnectionClosed as e:
+                print(f"⚠️ WebSocket 连接断开: code={e.code}, reason={e.reason}")
+                retry_count += 1
+                if retry_count > max_retries:
+                    print(f"❌ 达到最大重试次数 ({max_retries})，退出")
+                    raise
+
+                print(f"🔄 {retry_delay}秒后尝试重连... (第 {retry_count}/{max_retries} 次)")
+                await asyncio.sleep(retry_delay)
+                # 指数退避，最大 60 秒
+                retry_delay = min(retry_delay * 2, 60)
+
+            except ConnectionRefusedError:
+                print(f"❌ 无法连接到 Napcat ({self.ws_url})")
+                retry_count += 1
+                if retry_count > max_retries:
+                    print(f"❌ 达到最大重试次数 ({max_retries})，退出")
+                    raise
+
+                print(f"🔄 {retry_delay}秒后尝试重连... (第 {retry_count}/{max_retries} 次)")
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 60)
+
+            except Exception as e:
+                print(f"❌ 连接错误: {type(e).__name__}: {e}")
+                retry_count += 1
+                if retry_count > max_retries:
+                    raise
+
+                print(f"🔄 {retry_delay}秒后尝试重连... (第 {retry_count}/{max_retries} 次)")
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 60)
 
 
 def main():
