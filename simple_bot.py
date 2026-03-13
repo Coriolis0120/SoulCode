@@ -98,7 +98,7 @@ class SimpleClaudeBot:
         # 定时任务调度器
         self.scheduler = TaskScheduler(self)
         # 话题触发器（主动聊天）
-        self.topic_trigger = TopicTrigger(self, CLAUDE_WORKSPACE) if TOPIC_TRIGGER_ENABLED else None
+        self.topic_trigger = TopicTrigger(self, CLAUDE_WORKSPACE, self.scheduler) if TOPIC_TRIGGER_ENABLED else None
         # 用户级锁：确保同一用户同一时间只有一个对话在进行
         self._user_locks: dict = {}  # user_id -> asyncio.Lock
         # 记忆更新锁：防止并发更新 MEMORY.md
@@ -545,6 +545,10 @@ class SimpleClaudeBot:
 
     async def send_private_msg(self, user_id: str, message: str, split_by_empty_line: bool = False):
         """发送私聊消息"""
+        import uuid
+        call_id = str(uuid.uuid4())[:8]  # 唯一标识这次调用
+        print(f"🔵 [{call_id}] send_private_msg 被调用, 消息长度: {len(message)}")
+
         if split_by_empty_line:
             # 按空行拆分，模拟真人逐条发送
             parts = re.split(r'\n\s*\n', message)
@@ -552,22 +556,26 @@ class SimpleClaudeBot:
         else:
             parts = [message]
 
-        for part in parts:
+        for idx, part in enumerate(parts):
             # 分段发送超长消息
             while len(part) > MAX_MESSAGE_LENGTH:
                 chunk = part[:MAX_MESSAGE_LENGTH]
                 part = part[MAX_MESSAGE_LENGTH:]
-                await self.send_api("send_private_msg", {
+                result = await self.send_api("send_private_msg", {
                     "user_id": int(user_id),
                     "message": chunk
                 })
+                if result.get("status") == "failed":
+                    print(f"⚠️ 发送私聊消息失败: {result.get('error', 'unknown')}")
                 await asyncio.sleep(0.3)
 
             if part:
-                await self.send_api("send_private_msg", {
+                result = await self.send_api("send_private_msg", {
                     "user_id": int(user_id),
                     "message": part
                 })
+                # 只打印一次日志
+                print(f"📤 [{call_id}-{idx}] API响应: status={result.get('status')}, retcode={result.get('retcode')}")
                 if len(parts) > 1:
                     await asyncio.sleep(1.5)  # 多条消息间隔，避免被限速
 
@@ -990,21 +998,73 @@ class SimpleClaudeBot:
                     if output_type == 'text' and content:
                         # 收集 text 输出（如果 result 没返回则使用这些）
                         text_parts.append(content)
+                        print(f"📄 收集 text: {len(content)} 字符")
                     elif output_type == 'result' and content:
                         # 最终结果，用它替换之前的 text 内容
                         final_result = content
+                        print(f"🎯 收到 result: {len(content)} 字符")
                     elif output_type == 'tool':
-                        text_parts.append(f"\n🔧 调用: {output.get('name', 'unknown')}\n")
+                        # 显示工具调用详情
+                        tool_name = output.get('name', 'unknown')
+                        tool_input = output.get('input', {})
+
+                        # 根据工具类型生成友好的描述
+                        if tool_name == 'Read':
+                            file_path = tool_input.get('file_path', '')
+                            if file_path:
+                                text_parts.append(f"\n📖 读取文件: {file_path}\n")
+                        elif tool_name == 'Write':
+                            file_path = tool_input.get('file_path', '')
+                            if file_path:
+                                text_parts.append(f"\n✏️ 创建文件: {file_path}\n")
+                        elif tool_name == 'Edit':
+                            file_path = tool_input.get('file_path', '')
+                            if file_path:
+                                text_parts.append(f"\n✏️ 编辑文件: {file_path}\n")
+                        elif tool_name == 'Glob':
+                            pattern = tool_input.get('pattern', '')
+                            text_parts.append(f"\n🔍 搜索文件: {pattern}\n")
+                        elif tool_name == 'Grep':
+                            pattern = tool_input.get('pattern', '')
+                            text_parts.append(f"\n🔍 搜索内容: {pattern}\n")
+                        elif tool_name == 'Bash':
+                            cmd = tool_input.get('command', '')[:50]
+                            text_parts.append(f"\n⚡ 执行命令: {cmd}...\n")
+                        elif tool_name.startswith('mcp__'):
+                            # MCP 工具简化显示
+                            short_name = tool_name.replace('mcp__', '').split('__')[-1]
+                            text_parts.append(f"\n🔧 {short_name}\n")
+                        else:
+                            text_parts.append(f"\n🔧 调用: {tool_name}\n")
                     elif output_type == 'error':
                         text_parts.append(f"\n❌ 错误: {content}\n")
                     elif output_type == 'thinking':
+                        # thinking 是内部思考过程，不发送给用户
                         pass
                     # 不再自动发送 type: image 的输出
                     # AI 读取用户图片时会返回 base64，这是用于分析的，不应发送
                     # AI 想发图片应该调用 qq_send_image MCP 工具
 
-                # 优先使用 final_result，否则使用收集的 text_parts
-                full_response = final_result if final_result else ''.join(text_parts)
+                # 合并工具调用过程和最终结果
+                # text_parts 可能包含：工具调用信息 + AI 文本
+                # final_result 是最终回复文本
+                # 如果 final_result 存在，只用工具调用信息 + final_result
+                # 如果 final_result 不存在，用 text_parts
+                if final_result:
+                    # 从 text_parts 中只提取工具调用信息（以 \n 开头的行）
+                    # 工具调用信息格式: "\n📖 读取文件: xxx\n"
+                    tool_info = []
+                    for part in text_parts:
+                        # 只保留工具调用信息（包含 emoji 的行）
+                        if re.search(r'[📖✏️🔍⚡🔧❌]', part):
+                            tool_info.append(part)
+                    process_info = ''.join(tool_info).strip()
+                    if process_info:
+                        full_response = process_info + "\n" + final_result
+                    else:
+                        full_response = final_result
+                else:
+                    full_response = ''.join(text_parts)
 
                 # 保存 Claude 会话 ID
                 if claude_session_id:
@@ -1020,6 +1080,10 @@ class SimpleClaudeBot:
                 # 解析情绪标签（用于发送表情）
                 clean_text, emoji_tag = self.parse_emoji_tag(response_text)
                 print(f"📤 发送响应: {len(clean_text)} 字符, 情绪: {emoji_tag or '无'}")
+                print(f"📝 响应内容预览: {clean_text[:100]}...")
+                # 检查有多少空行
+                empty_lines = len(re.findall(r'\n\s*\n', clean_text))
+                print(f"📊 空行数量: {empty_lines}, 将拆分成 {empty_lines + 1} 部分")
 
                 target_id = str(event.get("group_id")) if is_group else user_id
 

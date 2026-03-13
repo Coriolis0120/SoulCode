@@ -316,6 +316,8 @@ class ClaudeCodeWrapper:
             if not isinstance(content, list):
                 content = []
             text_parts = []
+            tools_info = []  # 收集工具调用信息
+            thinking_info = []  # 收集思考内容
             logger.debug(f"解析 assistant 消息，content 包含 {len(content)} 个元素")
 
             for i, part in enumerate(content):
@@ -328,27 +330,39 @@ class ClaudeCodeWrapper:
                 if part_type == "text":
                     text_parts.append(part.get("text", ""))
                 elif part_type == "thinking":
-                    # 可选：包含思考内容
-                    pass
+                    # 收集思考内容
+                    thinking_text = part.get("thinking", "")
+                    if thinking_text:
+                        thinking_info.append(thinking_text)
+                        logger.debug(f"  收集 thinking: {len(thinking_text)} 字符")
                 elif part_type == "tool_use":
-                    # 检测工具调用，特别是文件创建
+                    # 收集所有工具调用
                     tool_name = part.get("name", "unknown")
                     tool_input = part.get("input", {})
-                    logger.info(f"🔧 检测到 tool_use: name={tool_name}, input keys={list(tool_input.keys()) if isinstance(tool_input, dict) else 'not dict'}")
+                    logger.info(f"🔧 检测到 tool_use: name={tool_name}")
+                    tools_info.append({
+                        "name": tool_name,
+                        "input": tool_input
+                    })
 
-                    # 检测文件创建操作
-                    if tool_name == "Write" and isinstance(tool_input, dict):
-                        file_path = tool_input.get("file_path", "")
-                        logger.info(f"📝 Write 工具，file_path={file_path}")
-                        if file_path:
-                            # 返回文件创建信息
-                            logger.info(f"✅ 返回 file_created: {file_path}")
-                            return {
-                                "type": "file_created",
-                                "file_path": file_path,
-                                "name": tool_name,
-                                "input": tool_input
-                            }
+            # 如果有工具调用，返回第一个工具信息（逐个处理）
+            if tools_info:
+                tool = tools_info[0]
+                return {
+                    "type": "tool",
+                    "name": tool["name"],
+                    "input": tool["input"],
+                    "text_content": "".join(text_parts),  # 附带文本内容
+                    "pending_tools": tools_info[1:]  # 剩余待处理的工具
+                }
+
+            # 如果有思考内容，返回 thinking 类型
+            if thinking_info:
+                return {
+                    "type": "thinking",
+                    "content": "\n".join(thinking_info),
+                    "text_content": "".join(text_parts)
+                }
 
             return {
                 "type": "text",

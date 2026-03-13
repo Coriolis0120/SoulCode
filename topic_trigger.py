@@ -15,6 +15,7 @@ from trigger_manager import TriggerManager, TopicItem
 
 if TYPE_CHECKING:
     from simple_bot import SimpleClaudeBot
+    from scheduler import TaskScheduler
 
 # 导入配置（延迟导入避免循环依赖）
 def get_config():
@@ -25,20 +26,19 @@ def get_config():
 class TopicTrigger:
     """兴趣话题触发器"""
 
-    def __init__(self, bot: 'SimpleClaudeBot', workspace_base: str):
+    def __init__(self, bot: 'SimpleClaudeBot', workspace_base: str, scheduler: 'TaskScheduler' = None):
         """
         初始化话题触发器
 
         Args:
             bot: Bot 实例（用于发送消息）
             workspace_base: 工作空间根目录
+            scheduler: 任务调度器（用于持久化调度主动消息）
         """
         self.bot = bot
         self.workspace_base = workspace_base
+        self.scheduler = scheduler
         self._running = False
-
-        # 追踪已触发但尚未发送的用户（避免重复触发）
-        self._pending_sends: dict = {}  # user_id -> asyncio.Task
 
         # 追踪正在补充话题的用户（避免并发补充）
         self._refilling_users: set = set()
@@ -97,9 +97,12 @@ class TopicTrigger:
         """
         cfg = get_config()
 
-        # 检查是否有待发送的任务
-        if user_id in self._pending_sends and not self._pending_sends[user_id].done():
-            return  # 已有待发送的消息，跳过
+        # 检查是否有待发送的任务（检查调度器）
+        if self.scheduler:
+            user_tasks = self.scheduler.get_user_tasks(user_id)
+            pending_proactive = [t for t in user_tasks if t.status == 'pending' and '[主动聊天]' in t.prompt]
+            if pending_proactive:
+                return  # 已有待发送的主动消息，跳过
 
         # 读取触发器数据
         trigger_manager = TriggerManager(user_dir)
@@ -136,14 +139,38 @@ class TopicTrigger:
         # 随机延迟后发送
         delay_min = getattr(cfg, 'TOPIC_DELAY_MIN', 600)
         delay_max = getattr(cfg, 'TOPIC_DELAY_MAX', 3600)
-        delay = random.randint(delay_min, delay_max)
+        delay_minutes = random.randint(delay_min, delay_max) // 60
 
-        print(f"⏰ 将在 {delay // 60} 分钟后发送主动消息")
+        print(f"⏰ 将在 {delay_minutes} 分钟后发送主动消息")
 
-        # 创建延迟发送任务
-        self._pending_sends[user_id] = asyncio.create_task(
-            self._delayed_send(user_id, topic, user_dir, delay, trigger_manager)
-        )
+        # 使用调度器创建持久化任务
+        if self.scheduler:
+            # 获取用户会话
+            session = self.bot.session_manager.get_or_create(user_id)
+
+            # 创建持久化定时任务
+            task = self.scheduler.create_task_from_expression(
+                user_id=user_id,
+                is_group=False,
+                time_expression=f"{delay_minutes}分钟后",
+                prompt=f"[主动聊天] {topic.content}",
+                working_dir=user_dir,
+                claude_session_id=session.claude_session_id or ""
+            )
+
+            if task:
+                print(f"✅ 已创建持久化任务: {task.task_id[:8]}")
+                # 立即标记话题为已完成（任务已持久化，不会再丢失）
+                trigger_manager.mark_topic_done(topic.content)
+            else:
+                print(f"⚠️ 创建任务失败")
+        else:
+            # 回退到内存调度（不推荐）
+            print(f"⚠️ 调度器未配置，使用内存调度（不持久化）")
+            delay_seconds = delay_minutes * 60
+            asyncio.create_task(
+                self._delayed_send(user_id, topic, user_dir, delay_seconds, trigger_manager)
+            )
 
     async def _refill_topics(self, user_id: str, user_dir: str, trigger_manager: TriggerManager):
         """
@@ -171,19 +198,31 @@ class TopicTrigger:
             session = self.bot.session_manager.get_or_create(user_id)
 
             # 构建 prompt，让 Claude 搜索话题并更新 TRIGGERS.md
-            # 注意：SOUL.md/MEMORY.md/TRIGGERS.md 会在 execute() 中自动注入
+            # 注意：SOUL.md/MEMORY.md 会在 execute() 中自动注入
             prompt = f"""[话题补充任务]
 
 请帮忙补充 {refill_count} 个有趣的话题到 TRIGGERS.md。
 
 步骤：
 1. 用 web_search_prime 搜索最近的热门话题或有趣的事情
-2. 结合用户的兴趣（见 MEMORY.md）和已有话题（见 TRIGGERS.md）
+2. 结合用户的兴趣（见 MEMORY.md）
 3. 挑选 {refill_count} 个合适的、不重复的话题
-4. 直接编辑 TRIGGERS.md，在文件末尾添加：
-   [TOPIC:优先级:话题内容]
+4. 更新 TRIGGERS.md：
+   - 如果文件不存在，用 Write 工具创建，格式如下：
+     ```
+     # 主动聊天触发器
 
-优先级：high（重要）、medium（一般）、low（随意）
+     ### 高优先级（30%概率）
+     - [ ] 话题1
+
+     ### 中优先级（15%概率）
+     - [ ] 话题2
+
+     ### 低优先级（5%概率）
+     - [ ] 话题3
+     ```
+   - 如果文件存在，用 Edit 工具添加到对应部分
+
 话题要简洁、自然、适合日常聊天。
 
 完成后简要说明添加了哪些话题。"""
@@ -363,9 +402,19 @@ class TopicTrigger:
             # 简洁的 prompt，风格由 SOUL.md 控制
             prompt = f"""[主动聊天]
 
-{topic.content}
+话题提醒：{topic.content}
 
-就这个话题发一条消息给他。"""
+你主动找ta聊天。注意：
+- 话题只是提醒你要聊什么，不是ta问你的问题
+- 你要主动问ta或开启话题
+- 绝对不要回答话题本身
+
+示例：
+- 话题"你最近健身了吗" → 你发"最近健身练得怎么样呀"
+- 话题"有没有看xx电影" → 你发"诶你看过xx电影吗"
+- 话题"他喜欢吃火锅" → 你发"突然想吃火锅了"
+
+直接发消息，不要解释。"""
 
             # 调用 Claude 生成回复
             # 注意：排除 qq_send_* 等发送工具，避免重复发送

@@ -383,6 +383,13 @@ class TaskScheduler:
                             await self.bot.send_local_emoji(str(task.user_id), emoji_path, task.is_group)
                             logger.info(f"任务 {task.task_id} 发送表情: {emoji_tag}")
 
+                    # 如果是主动聊天任务，更新 last_trigger_time
+                    if "[主动聊天]" in task.prompt:
+                        from trigger_manager import TriggerManager
+                        trigger_manager = TriggerManager(task.working_dir)
+                        trigger_manager.update_last_trigger_time()
+                        logger.info(f"任务 {task.task_id} 已更新 last_trigger_time")
+
                     logger.info(f"任务 {task.task_id} 执行完成")
                 else:
                     logger.warning(f"任务 {task.task_id} 响应为空，跳过发送")
