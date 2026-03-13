@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pkill -9 -f \"simple_bot.py\" 2>/dev/null; sleep 1; echo \"已停止旧进程\")",
+      "Bash(pkill -9 -f \"simple_bot.py\" 2>/dev/null; sleep 1; ps aux | grep simple_bot | grep -v grep || echo \"已清理所有进程\")",
+      "Bash(pkill -9 -f \"simple_bot.py\" 2>/dev/null || true)"
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+# QQ Claude Code Bot 依赖
+
+ncatbot>=0.1.0
+websockets>=12.0

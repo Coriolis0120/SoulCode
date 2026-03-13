@@ -1,0 +1,80 @@
+# ===== 用户配置（包含敏感 Token） =====
+config.py
+
+# ===== 用户数据（隐私） =====
+# 排除 workspace 下所有用户数据，但保留 _example 示例目录和 _shared 公用资源
+workspace/*
+!workspace/.gitkeep
+!workspace/_example/
+workspace/_example/*
+!workspace/_example/*.example
+!workspace/_example/README.md
+!workspace/_example/.gitkeep
+!workspace/_shared/
+workspace/_shared/*
+!workspace/_shared/emojis/
+!workspace/_shared/emojis/*.png
+!workspace/_shared/emojis/*.jpg
+!workspace/_shared/emojis/*.gif
+!workspace/_shared/emojis/README.md
+
+# ===== 日志文件 =====
+*.log
+logs/
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# ===== 虚拟环境 =====
+venv/
+ENV/
+env/
+.venv/
+
+# ===== IDE =====
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ===== 环境变量 =====
+.env
+.env.local
+
+# ===== 测试文件（包含敏感信息） =====
+test_bot.py
+test_send_image.py
+test_file_send.py
+test_bot_direct.py
+test_message_handling.py
+test_send_file.py
+test_wrapper.py
+
+# ===== 操作系统 =====
+.DS_Store
+Thumbs.db
+
+# ===== 临时文件 =====
+*.tmp
+*.temp
+tmp/

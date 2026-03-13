@@ -1,0 +1,463 @@
+# -*- coding: utf-8 -*-
+"""
+后台话题触发器 - 定期检查并触发主动聊天
+"""
+
+import asyncio
+import os
+import random
+import httpx
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Optional, TYPE_CHECKING
+
+from trigger_manager import TriggerManager, TopicItem
+
+if TYPE_CHECKING:
+    from simple_bot import SimpleClaudeBot
+
+# 导入配置（延迟导入避免循环依赖）
+def get_config():
+    import config
+    return config
+
+
+class TopicTrigger:
+    """兴趣话题触发器"""
+
+    def __init__(self, bot: 'SimpleClaudeBot', workspace_base: str):
+        """
+        初始化话题触发器
+
+        Args:
+            bot: Bot 实例（用于发送消息）
+            workspace_base: 工作空间根目录
+        """
+        self.bot = bot
+        self.workspace_base = workspace_base
+        self._running = False
+
+        # 追踪已触发但尚未发送的用户（避免重复触发）
+        self._pending_sends: dict = {}  # user_id -> asyncio.Task
+
+        # 追踪正在补充话题的用户（避免并发补充）
+        self._refilling_users: set = set()
+
+    async def start(self):
+        """启动检查循环"""
+        cfg = get_config()
+
+        if not getattr(cfg, 'TOPIC_TRIGGER_ENABLED', True):
+            print("📭 话题触发器已禁用")
+            return
+
+        self._running = True
+        check_interval = getattr(cfg, 'TOPIC_CHECK_INTERVAL', 300)
+
+        print(f"🎯 话题触发器已启动，检查间隔: {check_interval}秒")
+
+        while self._running:
+            try:
+                await asyncio.sleep(check_interval)
+                await self._check_all_users()
+            except asyncio.CancelledError:
+                print("📭 话题触发器已停止")
+                break
+            except Exception as e:
+                print(f"❌ 话题触发器错误: {e}")
+                import traceback
+                traceback.print_exc()
+
+    def stop(self):
+        """停止触发器"""
+        self._running = False
+
+    async def _check_all_users(self):
+        """检查所有用户的触发条件"""
+        workspace_path = Path(self.workspace_base)
+
+        if not workspace_path.exists():
+            return
+
+        # 遍历所有用户目录
+        for user_dir in workspace_path.glob("user_*"):
+            try:
+                user_id = user_dir.name.replace("user_", "")
+                await self._check_user(user_id, str(user_dir))
+            except Exception as e:
+                print(f"⚠️ 检查用户 {user_dir.name} 失败: {e}")
+
+    async def _check_user(self, user_id: str, user_dir: str):
+        """
+        检查某用户是否满足触发条件
+
+        Args:
+            user_id: 用户 QQ 号
+            user_dir: 用户工作目录
+        """
+        cfg = get_config()
+
+        # 检查是否有待发送的任务
+        if user_id in self._pending_sends and not self._pending_sends[user_id].done():
+            return  # 已有待发送的消息，跳过
+
+        # 读取触发器数据
+        trigger_manager = TriggerManager(user_dir)
+        triggers = trigger_manager.read_triggers()
+
+        # 检查是否有待触发的话题
+        pending_topics = [t for t in triggers.topics if not t.done]
+
+        # 如果话题不足，自动补充
+        auto_refill_enabled = getattr(cfg, 'TOPIC_AUTO_REFILL_ENABLED', False)
+        refill_threshold = getattr(cfg, 'TOPIC_AUTO_REFILL_THRESHOLD', 2)
+
+        if auto_refill_enabled and len(pending_topics) < refill_threshold:
+            print(f"📚 用户 {user_id} 话题不足 ({len(pending_topics)}<{refill_threshold})，开始自动补充...")
+            await self._refill_topics(user_id, user_dir, trigger_manager)
+            # 重新读取更新后的话题
+            triggers = trigger_manager.read_triggers()
+            pending_topics = [t for t in triggers.topics if not t.done]
+
+        if not pending_topics:
+            return
+
+        # 检查是否满足触发条件
+        if not self._should_trigger(user_id, triggers, user_dir):
+            return
+
+        # 选择话题
+        topic = self._select_topic(pending_topics)
+        if not topic:
+            return
+
+        print(f"🎯 用户 {user_id} 触发话题: [{topic.priority}] {topic.content[:30]}...")
+
+        # 随机延迟后发送
+        delay_min = getattr(cfg, 'TOPIC_DELAY_MIN', 600)
+        delay_max = getattr(cfg, 'TOPIC_DELAY_MAX', 3600)
+        delay = random.randint(delay_min, delay_max)
+
+        print(f"⏰ 将在 {delay // 60} 分钟后发送主动消息")
+
+        # 创建延迟发送任务
+        self._pending_sends[user_id] = asyncio.create_task(
+            self._delayed_send(user_id, topic, user_dir, delay, trigger_manager)
+        )
+
+    async def _refill_topics(self, user_id: str, user_dir: str, trigger_manager: TriggerManager):
+        """
+        调用 Claude 搜索话题并补充到 TRIGGERS.md
+
+        Args:
+            user_id: 用户 ID
+            user_dir: 用户工作目录
+            trigger_manager: 触发器管理器
+        """
+        # 防止并发补充
+        if user_id in self._refilling_users:
+            print(f"⏳ 用户 {user_id} 正在补充话题，跳过")
+            return
+
+        self._refilling_users.add(user_id)
+
+        cfg = get_config()
+        refill_count = getattr(cfg, 'TOPIC_AUTO_REFILL_COUNT', 3)
+
+        try:
+            print(f"🔍 调用 Claude 搜索话题...")
+
+            # 获取用户会话
+            session = self.bot.session_manager.get_or_create(user_id)
+
+            # 构建 prompt，让 Claude 搜索话题并更新 TRIGGERS.md
+            # 注意：SOUL.md/MEMORY.md/TRIGGERS.md 会在 execute() 中自动注入
+            prompt = f"""[话题补充任务]
+
+请帮忙补充 {refill_count} 个有趣的话题到 TRIGGERS.md。
+
+步骤：
+1. 用 web_search_prime 搜索最近的热门话题或有趣的事情
+2. 结合用户的兴趣（见 MEMORY.md）和已有话题（见 TRIGGERS.md）
+3. 挑选 {refill_count} 个合适的、不重复的话题
+4. 直接编辑 TRIGGERS.md，在文件末尾添加：
+   [TOPIC:优先级:话题内容]
+
+优先级：high（重要）、medium（一般）、low（随意）
+话题要简洁、自然、适合日常聊天。
+
+完成后简要说明添加了哪些话题。"""
+
+            # 调用 Claude
+            from claude_wrapper import ClaudeCodeWrapper
+            claude = ClaudeCodeWrapper()
+
+            async for output in claude.execute(prompt, session, is_group=False):
+                output_type = output.get('type', '')
+                if output_type == 'error':
+                    print(f"⚠️ Claude 搜索话题出错，使用备用话题")
+                    # 备用：直接添加预设话题
+                    self._add_preset_topics(trigger_manager, refill_count)
+                    return
+
+            print(f"✅ Claude 已完成话题补充")
+
+        except Exception as e:
+            print(f"❌ 补充话题失败: {e}，使用备用话题")
+            self._add_preset_topics(trigger_manager, refill_count)
+        finally:
+            self._refilling_users.discard(user_id)
+
+    def _add_preset_topics(self, trigger_manager: TriggerManager, count: int):
+        """添加预设话题（备用方案）"""
+        preset_topics = [
+            "今天过得怎么样",
+            "最近有什么有趣的事",
+            "周末有什么安排",
+            "最近在忙什么",
+            "有什么好吃的推荐",
+            "最近学到什么新东西",
+            "有什么好电影推荐",
+            "最近在听什么歌",
+            "有什么好玩的",
+            "最近心情怎么样",
+        ]
+
+        selected = random.sample(preset_topics, min(count, len(preset_topics)))
+        for topic_text in selected:
+            priority = random.choices(['high', 'medium', 'low'], weights=[0.2, 0.5, 0.3])[0]
+            trigger_manager.add_topic(priority, topic_text)
+
+    def _should_trigger(self, user_id: str, triggers, user_dir: str) -> bool:
+        """
+        判断是否应该触发
+
+        Args:
+            user_id: 用户 ID
+            triggers: 触发器数据
+            user_dir: 用户工作目录
+
+        Returns:
+            bool: 是否应该触发
+        """
+        cfg = get_config()
+        now = datetime.now()
+
+        # 1. 检查时间间隔（距离上次主动消息）
+        min_interval_hours = getattr(cfg, 'TOPIC_MIN_INTERVAL_HOURS', 4)
+        if triggers.last_trigger_time:
+            elapsed = now - triggers.last_trigger_time
+            if elapsed.total_seconds() < min_interval_hours * 3600:
+                return False
+
+        # 2. 检查用户是否活跃（用户不活跃时才发送）
+        # 读取会话信息，检查最后活跃时间
+        session_file = os.path.join(self.workspace_base, "sessions.json")
+        if os.path.exists(session_file):
+            try:
+                import json
+                with open(session_file, 'r', encoding='utf-8') as f:
+                    sessions = json.load(f)
+                user_session = sessions.get(user_id, {})
+                last_active = user_session.get('last_active', 0)
+
+                # 用户超过2小时无活跃才考虑触发
+                inactive_hours = getattr(cfg, 'TOPIC_USER_INACTIVE_HOURS', 2)
+                if last_active and (now.timestamp() - last_active) < inactive_hours * 3600:
+                    return False
+            except Exception as e:
+                print(f"⚠️ 读取会话信息失败: {e}")
+
+        # 3. 检查是否在允许的时间段（夜间不打扰）
+        current_hour = now.hour
+        quiet_hours_start = getattr(cfg, 'TOPIC_QUIET_HOURS_START', 23)
+        quiet_hours_end = getattr(cfg, 'TOPIC_QUIET_HOURS_END', 8)
+
+        if quiet_hours_start <= current_hour or current_hour < quiet_hours_end:
+            return False
+
+        return True
+
+    def _select_topic(self, topics: list) -> Optional[TopicItem]:
+        """
+        按优先级概率随机选择话题
+
+        Args:
+            topics: 话题列表
+
+        Returns:
+            TopicItem: 选中的话题，或 None
+        """
+        cfg = get_config()
+        priority_probs = getattr(cfg, 'TOPIC_PRIORITY_PROBS', {
+            'high': 0.30,
+            'medium': 0.15,
+            'low': 0.05
+        })
+
+        # 按优先级顺序尝试
+        for priority in ['high', 'medium', 'low']:
+            prob = priority_probs.get(priority, 0.1)
+            priority_topics = [t for t in topics if t.priority == priority and not t.done]
+
+            if priority_topics and random.random() < prob:
+                return random.choice(priority_topics)
+
+        return None
+
+    async def _delayed_send(
+        self,
+        user_id: str,
+        topic: TopicItem,
+        user_dir: str,
+        delay: int,
+        trigger_manager: TriggerManager
+    ):
+        """
+        延迟发送主动消息
+
+        Args:
+            user_id: 用户 ID
+            topic: 话题
+            user_dir: 用户工作目录
+            delay: 延迟秒数
+            trigger_manager: 触发器管理器
+        """
+        try:
+            await asyncio.sleep(delay)
+
+            # 再次检查是否仍然满足条件（可能用户已经活跃了）
+            # 这里简化处理，直接发送
+
+            await self._send_proactive_message(user_id, topic, user_dir, trigger_manager)
+
+        except asyncio.CancelledError:
+            print(f"🚫 用户 {user_id} 的主动消息已取消")
+        except Exception as e:
+            print(f"❌ 发送主动消息失败: {e}")
+            import traceback
+            traceback.print_exc()
+
+    async def _send_proactive_message(
+        self,
+        user_id: str,
+        topic: TopicItem,
+        user_dir: str,
+        trigger_manager: TriggerManager
+    ):
+        """
+        调用 Claude 生成主动消息并发送
+
+        Args:
+            user_id: 用户 ID
+            topic: 话题
+            user_dir: 用户工作目录
+            trigger_manager: 触发器管理器
+        """
+        print(f"📤 生成主动消息给 {user_id}: {topic.content[:30]}...")
+
+        try:
+            # 获取用户会话
+            session = self.bot.session_manager.get_or_create(user_id)
+
+            # 简洁的 prompt，风格由 SOUL.md 控制
+            prompt = f"""[主动聊天]
+
+{topic.content}
+
+就这个话题发一条消息给他。"""
+
+            # 调用 Claude 生成回复
+            # 注意：排除 qq_send_* 等发送工具，避免重复发送
+            from claude_wrapper import ClaudeCodeWrapper
+            claude = ClaudeCodeWrapper()
+
+            # 排除 MCP 发送工具
+            excluded_tools = [
+                'mcp__qq-bot__qq_send_file',
+                'mcp__qq-bot__qq_send_image',
+                'mcp__qq-bot__qq_send_message',
+                'mcp__qq-bot__qq_download_image',
+                'mcp__qq-bot__qq_schedule_message',
+            ]
+
+            response_text = ""
+            async for output in claude.execute(prompt, session, is_group=False, excluded_tools=excluded_tools):
+                output_type = output.get('type', '')
+                content = output.get('content', '')
+
+                if output_type == 'text' and content:
+                    response_text = content
+                elif output_type == 'result' and content:
+                    response_text = content
+                elif output_type == 'error':
+                    print(f"❌ Claude 生成主动消息失败: {content}")
+                    return
+
+            if not response_text:
+                print("⚠️ Claude 返回空内容，跳过发送")
+                return
+
+            # 解析表情标签
+            clean_text, emoji_tag = self.bot.parse_emoji_tag(response_text)
+
+            # 清理其他标签（TOPIC、SCHEDULE）
+            import re
+            clean_text = re.sub(r'\[(?:TOPIC|SCHEDULE):[^\]]+\]', '', clean_text).strip()
+
+            # 发送消息（按空行拆分，模拟真人逐条发送）
+            await self.bot.send_private_msg(user_id, clean_text, split_by_empty_line=True)
+
+            # 发送表情（如果有的话，且满足概率）
+            if emoji_tag and self.bot.should_send_emoji():
+                user_dir = self.bot.session_manager.get_or_create(user_id).working_dir
+                emoji_path = self.bot.get_emoji_path(emoji_tag, user_dir)
+                if emoji_path:
+                    await self.bot.send_local_emoji(user_id, emoji_path, is_group=False)
+                    print(f"😊 发送表情: {emoji_tag}")
+
+            # 标记话题为已完成
+            trigger_manager.mark_topic_done(topic.content)
+
+            # 更新触发时间
+            trigger_manager.update_last_trigger_time()
+
+            print(f"✅ 主动消息已发送给 {user_id}")
+
+        except Exception as e:
+            print(f"❌ 发送主动消息失败: {e}")
+            import traceback
+            traceback.print_exc()
+
+
+# 测试代码
+if __name__ == "__main__":
+    print("话题触发器模块测试")
+
+    # 模拟测试
+    class MockBot:
+        def __init__(self):
+            self.session_manager = None
+
+        async def send_private_msg(self, user_id, msg):
+            print(f"发送给 {user_id}: {msg[:50]}...")
+
+    async def test():
+        bot = MockBot()
+        trigger = TopicTrigger(bot, "/tmp/test_workspace")
+
+        # 测试选择话题
+        from trigger_manager import TopicItem
+        topics = [
+            TopicItem(priority='high', content='他喜欢听歌'),
+            TopicItem(priority='medium', content='他在学 Rust'),
+            TopicItem(priority='low', content='分享天气'),
+        ]
+
+        selected = trigger._select_topic(topics)
+        if selected:
+            print(f"选中话题: [{selected.priority}] {selected.content}")
+        else:
+            print("本次未选中话题")
+
+    asyncio.run(test())
