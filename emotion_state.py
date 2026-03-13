@@ -17,6 +17,26 @@ from typing import Optional, List, Dict
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 
+# 导入配置
+try:
+    import config
+    EMOTION_STATE_ENABLED = getattr(config, 'EMOTION_STATE_ENABLED', True)
+    EMOTION_DECAY_RATE = getattr(config, 'EMOTION_DECAY_RATE', 0.3)
+    _EMOTION_MIN_INTENSITY = getattr(config, 'EMOTION_MIN_INTENSITY', 0.3)
+except ImportError:
+    config = None
+    EMOTION_STATE_ENABLED = True
+    EMOTION_DECAY_RATE = 0.3
+    _EMOTION_MIN_INTENSITY = 0.3
+
+
+def is_emotion_state_enabled() -> bool:
+    """检查情绪状态功能是否启用"""
+    global EMOTION_STATE_ENABLED
+    if config is not None:
+        EMOTION_STATE_ENABLED = getattr(config, 'EMOTION_STATE_ENABLED', True)
+    return EMOTION_STATE_ENABLED
+
 
 class MoodCategory(Enum):
     """情绪类别"""
@@ -72,12 +92,13 @@ CATEGORY_DESCRIPTIONS = {
     MoodCategory.CONFUSED: "有点困惑",
 }
 
-# 情绪衰减速度（每小时衰减多少）
-DECAY_RATE = 0.3  # 每小时衰减 30%
+# 情绪衰减速度（每小时衰减多少）- 从 config 读取
+DECAY_RATE = EMOTION_DECAY_RATE  # 默认每小时衰减 30%
 
 # 默认情绪
 DEFAULT_MOOD = "平静"
 DEFAULT_INTENSITY = 0.5
+MIN_INTENSITY = _EMOTION_MIN_INTENSITY  # 最小情绪强度
 
 
 @dataclass
@@ -214,6 +235,10 @@ class EmotionStateManager:
         Returns:
             情绪状态描述文本
         """
+        # 如果功能未启用，返回空字符串
+        if not is_emotion_state_enabled():
+            return ""
+
         state = self.get_current_state()
 
         if state.mood_intensity < 0.35:

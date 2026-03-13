@@ -14,6 +14,12 @@ import re
 from dataclasses import dataclass
 from typing import Optional, List
 
+# 导入配置
+try:
+    import config
+except ImportError:
+    config = None
+
 
 @dataclass
 class DelayConfig:
@@ -40,8 +46,23 @@ class DelayConfig:
     long_message_extra: float = 0.5    # 长消息额外延迟
 
 
-# 默认配置
-DEFAULT_CONFIG = DelayConfig()
+def get_delay_config() -> DelayConfig:
+    """从 config.py 获取延迟配置"""
+    if config is None:
+        return DelayConfig()
+
+    return DelayConfig(
+        enabled=getattr(config, 'TYPING_DELAY_ENABLED', True),
+        initial_min=1.5,
+        initial_max=4.0,
+        per_message_min=getattr(config, 'TYPING_MIN_DELAY', 1.0),
+        per_message_max=getattr(config, 'TYPING_MAX_DELAY', 5.0),
+        per_char_delay=getattr(config, 'TYPING_PER_CHAR_DELAY', 0.12),
+    )
+
+
+# 默认配置（从 config.py 读取）
+DEFAULT_CONFIG = get_delay_config()
 
 
 def calculate_initial_delay(total_length: int, config: DelayConfig = None) -> float:

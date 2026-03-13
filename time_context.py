@@ -13,6 +13,22 @@ from datetime import datetime
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
+# 导入配置
+try:
+    import config
+    TIME_CONTEXT_ENABLED = getattr(config, 'TIME_CONTEXT_ENABLED', True)
+except ImportError:
+    config = None
+    TIME_CONTEXT_ENABLED = True
+
+
+def is_time_context_enabled() -> bool:
+    """检查时间上下文功能是否启用"""
+    global TIME_CONTEXT_ENABLED
+    if config is not None:
+        TIME_CONTEXT_ENABLED = getattr(config, 'TIME_CONTEXT_ENABLED', True)
+    return TIME_CONTEXT_ENABLED
+
 
 @dataclass
 class TimeContext:
@@ -161,6 +177,10 @@ class TimeContextAnalyzer:
         Returns:
             要追加到系统提示词的文本
         """
+        # 检查功能是否启用
+        if not TIME_CONTEXT_ENABLED:
+            return ""
+
         context = self.get_context(hour)
 
         if not context.period_desc:
@@ -179,6 +199,10 @@ class TimeContextAnalyzer:
         Returns:
             调整后的延迟
         """
+        # 如果功能未启用，返回原始延迟
+        if not is_time_context_enabled():
+            return base_delay
+
         context = self.get_context(hour)
 
         # 应用延迟因子
@@ -240,6 +264,9 @@ def get_time_context(hour: Optional[int] = None) -> TimeContext:
 
 def get_time_prompt_addition(hour: Optional[int] = None) -> str:
     """便捷函数：获取系统提示词追加内容"""
+    # 如果功能未启用，返回空字符串
+    if not is_time_context_enabled():
+        return ""
     return get_analyzer().get_system_prompt_addition(hour)
 
 

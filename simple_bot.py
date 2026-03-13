@@ -1165,11 +1165,16 @@ class SimpleClaudeBot:
                 initial_delay = delay_info["initial"]
                 per_message_delays = delay_info["per_message"]
 
-                # 根据时间上下文调整延迟（深夜反应更慢）
+                # 根据时间上下文调整延迟(深夜反应更慢)
                 time_ctx = get_time_context()
-                initial_delay = time_adjust_delay(initial_delay)
-                # 深夜时每条消息之间也更慢
-                per_message_delays = [time_adjust_delay(d) * 0.8 for d in per_message_delays]
+                # 检查功能是否启用
+                if not is_time_context_enabled():
+                    initial_delay = time_adjust_delay(initial_delay)
+                    # 深夜时每条消息之间也更慢
+                    per_message_delays = [time_adjust_delay(d) * 0.8 for d in per_message_delays]
+                else:
+                    initial_delay = 0
+                    per_message_delays = [0.0] * len(per_message_delays)
 
                 print(f"⏱️ 时间段: {time_ctx.period}, 初始延迟: {initial_delay:.1f}s, 分条延迟: {[f'{d:.1f}s' for d in per_message_delays]}")
 
