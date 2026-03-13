@@ -43,6 +43,7 @@ from reply_delay import (
     calculate_per_message_delay,
     get_delay_info
 )
+from time_context import get_time_context, adjust_delay as time_adjust_delay
 
 
 # ========== 日志输出重定向 ==========
@@ -1131,7 +1132,13 @@ class SimpleClaudeBot:
                 initial_delay = delay_info["initial"]
                 per_message_delays = delay_info["per_message"]
 
-                print(f"⏱️ 初始延迟: {initial_delay}s, 分条延迟: {per_message_delays}")
+                # 根据时间上下文调整延迟（深夜反应更慢）
+                time_ctx = get_time_context()
+                initial_delay = time_adjust_delay(initial_delay)
+                # 深夜时每条消息之间也更慢
+                per_message_delays = [time_adjust_delay(d) * 0.8 for d in per_message_delays]
+
+                print(f"⏱️ 时间段: {time_ctx.period}, 初始延迟: {initial_delay:.1f}s, 分条延迟: {[f'{d:.1f}s' for d in per_message_delays]}")
 
                 # 等待初始延迟（模拟看到消息+思考+开始打字）
                 await asyncio.sleep(initial_delay)

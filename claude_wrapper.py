@@ -142,6 +142,12 @@ class ClaudeCodeWrapper:
         weekday = weekday_names[now_beijing.weekday()]
         system_prefix += f"\n\n## 当前时间\n\n现在是北京时间 {time_str}（{weekday}）\n"
 
+        # 注入时间状态（深夜困倦、早上迷糊等）
+        from time_context import get_time_prompt_addition
+        time_state = get_time_prompt_addition(now_beijing.hour)
+        if time_state:
+            system_prefix += time_state
+
         system_prefix += "\n\n"
         full_message = system_prefix + message
 
