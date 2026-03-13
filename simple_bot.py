@@ -44,6 +44,7 @@ from reply_delay import (
     get_delay_info
 )
 from time_context import get_time_context, adjust_delay as time_adjust_delay
+from emotion_state import EmotionStateManager
 
 
 # ========== 日志输出重定向 ==========
@@ -200,6 +201,38 @@ class SimpleClaudeBot:
         if not EMOJI_ENABLED:
             return False
         return random.random() < EMOJI_PROBABILITY
+
+    def _update_emotion_state(self, working_dir: str, emotion: str, reason: str = ""):
+        """
+        更新情绪状态（保持情绪连续性）
+
+        Args:
+            working_dir: 用户工作目录
+            emotion: 情绪标签
+            reason: 情绪原因
+        """
+        try:
+            manager = EmotionStateManager(working_dir)
+            manager.update_from_emotion(emotion, reason)
+        except Exception as e:
+            print(f"⚠️ 更新情绪状态失败: {e}")
+
+    def get_emotion_state_prompt(self, working_dir: str) -> str:
+        """
+        获取情绪状态提示词（注入到系统提示词）
+
+        Args:
+            working_dir: 用户工作目录
+
+        Returns:
+            情绪状态描述文本
+        """
+        try:
+            manager = EmotionStateManager(working_dir)
+            return manager.get_system_prompt_addition()
+        except Exception as e:
+            print(f"⚠️ 获取情绪状态失败: {e}")
+            return ""
 
     async def send_local_emoji(self, user_id: str, emoji_path: str, is_group: bool = False) -> bool:
         """
@@ -1155,6 +1188,10 @@ class SimpleClaudeBot:
                         await asyncio.sleep(0.3)  # 模拟真人
                         await self.send_local_emoji(target_id, emoji_path, is_group)
                         print(f"😊 发送表情: {emoji_tag}")
+
+                # 更新情绪状态（保持情绪连续性）
+                if emoji_tag and emoji_tag not in ("无", "嗯"):
+                    self._update_emotion_state(session.working_dir, emoji_tag, message[:50])
 
                 # 后台启动 sub-agent 更新记忆
                 asyncio.create_task(self._update_memory_with_subagent(

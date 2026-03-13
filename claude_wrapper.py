@@ -148,6 +148,13 @@ class ClaudeCodeWrapper:
         if time_state:
             system_prefix += time_state
 
+        # 注入情绪状态（保持情绪连续性）
+        from emotion_state import EmotionStateManager
+        emotion_manager = EmotionStateManager(session.working_dir)
+        emotion_state = emotion_manager.get_system_prompt_addition()
+        if emotion_state:
+            system_prefix += emotion_state
+
         system_prefix += "\n\n"
         full_message = system_prefix + message
 
