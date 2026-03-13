@@ -590,6 +590,23 @@ class SimpleClaudeBot:
             print(f"⚠️ API 请求超时: {action}")
             return {"status": "failed", "error": "timeout"}
 
+    async def get_reply_content(self, message_id: str) -> str:
+        """通过消息 ID 获取被引用消息的内容"""
+        try:
+            response = await self.send_api("get_msg", {"message_id": message_id}, timeout=10.0)
+            if response.get("status") == "ok":
+                data = response.get("data", {})
+                # 提取消息文本
+                content = data.get("raw_message", "") or data.get("message", "")
+                if content:
+                    print(f"📖 获取到引用消息内容: {content[:50]}...")
+                    return content
+            print(f"⚠️ 获取引用消息内容失败: {response}")
+            return ""
+        except Exception as e:
+            print(f"❌ 获取引用消息内容出错: {e}")
+            return ""
+
     async def send_private_msg(self, user_id: str, message: str, split_by_empty_line: bool = False, per_message_delays: list = None):
         """发送私聊消息"""
         import uuid
@@ -927,10 +944,11 @@ class SimpleClaudeBot:
         user_id = str(event.get("user_id"))
         message = event.get("raw_message", "")
 
-        # 提取消息内容（文本、图片、文件）
+        # 提取消息内容（文本、图片、文件、引用）
         text_parts = []
         image_urls = []
         file_urls = []
+        reply_info = None  # 引用消息信息
 
         if isinstance(event.get("message"), list):
             for seg in event["message"]:
@@ -939,6 +957,15 @@ class SimpleClaudeBot:
 
                 if seg_type == "text":
                     text_parts.append(seg_data.get("text", ""))
+                elif seg_type == "reply":
+                    # 解析引用消息 - napcat 只给 id，需要调用 API 获取内容
+                    reply_message_id = seg_data.get("id") or seg_data.get("message_id")
+                    if reply_message_id:
+                        reply_info = {
+                            "message_id": reply_message_id,
+                            "content": ""  # 稍后通过 API 获取
+                        }
+                        print(f"💬 收到引用消息 ID: {reply_message_id}")
                 elif seg_type == "image":
                     # 提取图片 URL
                     img_url = seg_data.get("url") or seg_data.get("file")
@@ -987,6 +1014,11 @@ class SimpleClaudeBot:
                 if local_path:
                     downloaded_files.append(local_path)
 
+        # 处理引用消息：通过 API 获取被引用消息的内容
+        if reply_info and reply_info.get("message_id"):
+            reply_content = await self.get_reply_content(reply_info["message_id"])
+            reply_info["content"] = reply_content
+
         # 构建包含文件信息的消息
         file_info_parts = []
         if downloaded_images:
@@ -1000,6 +1032,10 @@ class SimpleClaudeBot:
             for file_path in downloaded_files:
                 file_info_parts.append(f"  文件路径: {file_path}")
             file_info_parts.append("请使用 Read 工具读取文件内容。")
+
+        # 添加引用消息信息
+        if reply_info and reply_info.get("content"):
+            file_info_parts.append(f"\n\n[用户引用了之前的消息: {reply_info['content']}]")
 
         # 合并消息
         if file_info_parts:

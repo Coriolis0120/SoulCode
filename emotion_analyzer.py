@@ -300,6 +300,75 @@ def get_emoji_suggestion(text: str, tag_emotion: Optional[str] = None) -> Tuple[
     return get_analyzer().get_emoji_suggestion(text, tag_emotion)
 
 
+# ========== 用户情绪感知 ==========
+
+# 用户情绪关键词（专门用于分析用户消息）
+# 格式：(情绪类别, 置信度, 极简提示)
+USER_EMOTION_KEYWORDS = {
+    # 开心类
+    "哈哈哈": ("happy", 0.9, "【他很开心】"),
+    "太棒了": ("happy", 0.85, "【他很开心】"),
+    "太好了": ("happy", 0.85, "【他很开心】"),
+    "好开心": ("happy", 0.9, "【他很开心】"),
+    "哈哈哈哈": ("happy", 0.95, "【他很开心】"),
+
+    # 撒娇类
+    "宝～": ("cute", 0.85, "【他在撒娇】"),
+    "宝~": ("cute", 0.85, "【他在撒娇】"),
+    "想你～": ("cute", 0.9, "【他在撒娇】"),
+    "想你~": ("cute", 0.9, "【他在撒娇】"),
+    "好不好嘛": ("cute", 0.9, "【他在撒娇】"),
+    "求求": ("cute", 0.85, "【他在撒娇】"),
+    "拜托嘛": ("cute", 0.9, "【他在撒娇】"),
+
+    # 难过类
+    "呜呜": ("sad", 0.9, "【他有点难过】"),
+    "好难过": ("sad", 0.9, "【他有点难过】"),
+    "不开心": ("sad", 0.85, "【他有点难过】"),
+    "好烦": ("sad", 0.8, "【他有点烦】"),
+    "唉": ("sad", 0.7, "【他有点累】"),  # 这个置信度低一点
+    "累了": ("tired", 0.85, "【他有点累】"),
+    "好累": ("tired", 0.9, "【他有点累】"),
+    "困了": ("tired", 0.85, "【他有点累】"),
+
+    # 焦虑类
+    "有点慌": ("anxious", 0.85, "【他有点焦虑】"),
+    "好紧张": ("anxious", 0.85, "【他有点紧张】"),
+    "担心": ("anxious", 0.8, "【他有点担心】"),
+}
+
+
+def analyze_user_emotion(text: str, min_confidence: float = 0.8) -> Optional[str]:
+    """
+    分析用户消息的情绪，返回极简情绪提示
+
+    Args:
+        text: 用户消息文本
+        min_confidence: 最小置信度阈值，低于此值不返回提示
+
+    Returns:
+        极简情绪提示字符串，如 "【他很开心】"，或 None
+    """
+    if not text:
+        return None
+
+    best_result = None
+    best_confidence = min_confidence  # 必须超过阈值
+
+    for keyword, (emotion_type, confidence, hint) in USER_EMOTION_KEYWORDS.items():
+        if keyword in text:
+            # 优先选择置信度高的
+            if confidence > best_confidence:
+                best_result = hint
+                best_confidence = confidence
+            # 同置信度选更长的关键词
+            elif confidence == best_confidence and best_result:
+                if len(keyword) > len(str(best_result)):
+                    best_result = hint
+
+    return best_result
+
+
 # 测试代码
 if __name__ == "__main__":
     analyzer = EmotionAnalyzer()

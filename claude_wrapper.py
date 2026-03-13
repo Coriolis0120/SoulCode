@@ -155,6 +155,17 @@ class ClaudeCodeWrapper:
         if emotion_state:
             system_prefix += emotion_state
 
+        # 注入用户情绪感知（极简提示）
+        try:
+            import config
+            if getattr(config, 'USER_EMOTION_ENABLED', False):
+                from emotion_analyzer import analyze_user_emotion
+                user_emotion_hint = analyze_user_emotion(message)
+                if user_emotion_hint:
+                    system_prefix += f"\n\n{user_emotion_hint}"
+        except Exception:
+            pass  # 静默失败，不影响主流程
+
         system_prefix += "\n\n"
         full_message = system_prefix + message
 

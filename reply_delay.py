@@ -51,10 +51,13 @@ def get_delay_config() -> DelayConfig:
     if config is None:
         return DelayConfig()
 
+    # 读取初始延迟配置（如果设为 0 则禁用初始延迟）
+    initial_delay = getattr(config, 'TYPING_INITIAL_DELAY', 0)
+
     return DelayConfig(
         enabled=getattr(config, 'TYPING_DELAY_ENABLED', True),
-        initial_min=1.5,
-        initial_max=4.0,
+        initial_min=initial_delay,
+        initial_max=initial_delay,
         per_message_min=getattr(config, 'TYPING_MIN_DELAY', 1.0),
         per_message_max=getattr(config, 'TYPING_MAX_DELAY', 5.0),
         per_char_delay=getattr(config, 'TYPING_PER_CHAR_DELAY', 0.12),
