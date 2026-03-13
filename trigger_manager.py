@@ -60,12 +60,18 @@ class TriggerManager:
             priority = priority_map.get(priority_cn, 'medium')
             topic_lines = match.group(2)
             for line in topic_lines.strip().split('\n'):
-                # 解析格式: - [ ] 话题内容 @时间戳
-                item_match = re.match(r'-\s*\[([ x])\]\s*(.+?)(?:\s*@(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}))?$', line)
+                # 解析格式: - [ ] 话题内容 @时间戳（可能有多个时间戳，只取最后一个）
+                # 先提取所有时间戳
+                all_timestamps = re.findall(r'@(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)', line)
+                # 移除所有时间戳得到纯内容
+                topic_content = re.sub(r'\s*@\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?', '', line).strip()
+                # 提取状态
+                item_match = re.match(r'-\s*\[([ x])\]\s*(.+)$', topic_content)
                 if item_match:
                     done = item_match.group(1) == 'x'
                     topic_content = item_match.group(2).strip()
-                    timestamp_str = item_match.group(3)
+                    # 取最后一个时间戳
+                    timestamp_str = all_timestamps[-1] if all_timestamps else None
                     # 解析时间戳
                     if timestamp_str:
                         try:
