@@ -62,13 +62,8 @@ env/
 .env.local
 
 # ===== 测试文件（包含敏感信息） =====
-test_bot.py
-test_send_image.py
-test_file_send.py
-test_bot_direct.py
-test_message_handling.py
-test_send_file.py
-test_wrapper.py
+test_*.py
+*_test.py
 
 # ===== 操作系统 =====
 .DS_Store
