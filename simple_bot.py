@@ -1073,38 +1073,39 @@ class SimpleClaudeBot:
                         final_result = content
                         print(f"🎯 收到 result: {len(content)} 字符")
                     elif output_type == 'tool':
-                        # 显示工具调用详情
+                        # 工具调用时立即发送简短状态消息
                         tool_name = output.get('name', 'unknown')
                         tool_input = output.get('input', {})
 
-                        # 根据工具类型生成友好的描述
+                        # 根据工具类型生成友好的状态描述
+                        status_msg = None
                         if tool_name == 'Read':
-                            file_path = tool_input.get('file_path', '')
-                            if file_path:
-                                text_parts.append(f"\n📖 读取文件: {file_path}\n")
+                            status_msg = "📖 读取文件..."
                         elif tool_name == 'Write':
-                            file_path = tool_input.get('file_path', '')
-                            if file_path:
-                                text_parts.append(f"\n✏️ 创建文件: {file_path}\n")
+                            status_msg = "✏️ 创建文件..."
                         elif tool_name == 'Edit':
-                            file_path = tool_input.get('file_path', '')
-                            if file_path:
-                                text_parts.append(f"\n✏️ 编辑文件: {file_path}\n")
+                            status_msg = "✏️ 编辑文件..."
                         elif tool_name == 'Glob':
-                            pattern = tool_input.get('pattern', '')
-                            text_parts.append(f"\n🔍 搜索文件: {pattern}\n")
+                            status_msg = "🔍 搜索文件..."
                         elif tool_name == 'Grep':
-                            pattern = tool_input.get('pattern', '')
-                            text_parts.append(f"\n🔍 搜索内容: {pattern}\n")
+                            status_msg = "🔍 搜索内容..."
                         elif tool_name == 'Bash':
-                            cmd = tool_input.get('command', '')[:50]
-                            text_parts.append(f"\n⚡ 执行命令: {cmd}...\n")
+                            status_msg = "⚡ 执行命令..."
                         elif tool_name.startswith('mcp__'):
                             # MCP 工具简化显示
                             short_name = tool_name.replace('mcp__', '').split('__')[-1]
-                            text_parts.append(f"\n🔧 {short_name}\n")
+                            status_msg = f"🔧 {short_name}..."
                         else:
-                            text_parts.append(f"\n🔧 调用: {tool_name}\n")
+                            status_msg = f"🔧 处理中..."
+
+                        # 立即发送状态消息
+                        if status_msg:
+                            print(f"📤 工具状态: {status_msg}")
+                            target_id = str(event.get("group_id")) if is_group else user_id
+                            if is_group:
+                                await self.send_group_msg(target_id, status_msg)
+                            else:
+                                await self.send_private_msg(target_id, status_msg)
                     elif output_type == 'error':
                         text_parts.append(f"\n❌ 错误: {content}\n")
                     elif output_type == 'thinking':
@@ -1114,25 +1115,12 @@ class SimpleClaudeBot:
                     # AI 读取用户图片时会返回 base64，这是用于分析的，不应发送
                     # AI 想发图片应该调用 qq_send_image MCP 工具
 
-                # 合并工具调用过程和最终结果
-                # text_parts 可能包含：工具调用信息 + AI 文本
-                # final_result 是最终回复文本
-                # 如果 final_result 存在，只用工具调用信息 + final_result
-                # 如果 final_result 不存在，用 text_parts
+                # 最终响应只包含 AI 的实际回复
+                # 工具调用状态消息已经在调用时单独发送了
                 if final_result:
-                    # 从 text_parts 中只提取工具调用信息（以 \n 开头的行）
-                    # 工具调用信息格式: "\n📖 读取文件: xxx\n"
-                    tool_info = []
-                    for part in text_parts:
-                        # 只保留工具调用信息（包含 emoji 的行）
-                        if re.search(r'[📖✏️🔍⚡🔧❌]', part):
-                            tool_info.append(part)
-                    process_info = ''.join(tool_info).strip()
-                    if process_info:
-                        full_response = process_info + "\n" + final_result
-                    else:
-                        full_response = final_result
+                    full_response = final_result
                 else:
+                    # 如果没有 result，使用收集的 text
                     full_response = ''.join(text_parts)
 
                 # 保存 Claude 会话 ID
