@@ -341,10 +341,34 @@ class TaskScheduler:
                 if task.claude_session_id:
                     session.claude_session_id = task.claude_session_id
 
+                # 处理 prompt：检测主动聊天任务
+                actual_prompt = task.prompt
+                is_proactive_chat = False
+                if task.prompt.startswith("[主动聊天]"):
+                    is_proactive_chat = True
+                    # 提取话题内容
+                    topic_content = task.prompt.replace("[主动聊天]", "").strip()
+                    # 转换为主动聊天的 prompt
+                    actual_prompt = f"""[主动聊天任务]
+
+关于他的记录：{topic_content}
+
+你主动找他聊天。注意：
+- 这是关于他的记录（用"他"来描述），不是他问你的问题
+- 你要根据这个记录主动问他或开启话题
+- 绝对不要回答话题本身，要主动发起对话
+
+示例：
+- 话题"他明天练腿日" → 你发"明天练腿感觉怎么样"
+- 话题"他最近开始健身了" → 你发"最近健身练得怎么样呀"
+- 话题"他下周有面试" → 你发"下周面试准备得怎么样了"
+
+直接发消息，不要解释。"""
+
                 # 调用 Claude Code 生成回复
                 response_text = ""
                 async for output in self.bot.claude.execute(
-                    task.prompt,
+                    actual_prompt,
                     session,
                     is_group=task.is_group
                 ):
