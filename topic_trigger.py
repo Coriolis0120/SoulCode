@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
 from trigger_manager import TriggerManager, TopicItem
+from life_simulator import generate_life_event
 
 if TYPE_CHECKING:
     from simple_bot import SimpleClaudeBot
@@ -108,69 +109,136 @@ class TopicTrigger:
         trigger_manager = TriggerManager(user_dir)
         triggers = trigger_manager.read_triggers()
 
-        # 检查是否有待触发的话题
-        pending_topics = [t for t in triggers.topics if not t.done]
-
-        # 如果话题不足，自动补充
-        auto_refill_enabled = getattr(cfg, 'TOPIC_AUTO_REFILL_ENABLED', False)
-        refill_threshold = getattr(cfg, 'TOPIC_AUTO_REFILL_THRESHOLD', 2)
-
-        if auto_refill_enabled and len(pending_topics) < refill_threshold:
-            print(f"📚 用户 {user_id} 话题不足 ({len(pending_topics)}<{refill_threshold})，开始自动补充...")
-            await self._refill_topics(user_id, user_dir, trigger_manager)
-            # 重新读取更新后的话题
-            triggers = trigger_manager.read_triggers()
-            pending_topics = [t for t in triggers.topics if not t.done]
-
-        if not pending_topics:
-            return
-
         # 检查是否满足触发条件
         if not self._should_trigger(user_id, triggers, user_dir):
             return
 
-        # 选择话题
-        topic = self._select_topic(pending_topics)
-        if not topic:
-            return
+        # 决定使用生活事件还是话题库
+        use_life_event = False
+        life_simulator_enabled = getattr(cfg, 'LIFE_SIMULATOR_ENABLED', True)
+        life_simulator_priority = getattr(cfg, 'LIFE_SIMULATOR_PRIORITY', 0.7)
 
-        print(f"🎯 用户 {user_id} 触发话题: [{topic.priority}] {topic.content[:30]}...")
+        if life_simulator_enabled and random.random() < life_simulator_priority:
+            use_life_event = True
+            print(f"🎭 用户 {user_id} 将使用生活事件作为话题")
+        else:
+            # 检查是否有待触发的话题
+            pending_topics = [t for t in triggers.topics if not t.done]
+
+            # 如果话题不足，自动补充
+            auto_refill_enabled = getattr(cfg, 'TOPIC_AUTO_REFILL_ENABLED', False)
+            refill_threshold = getattr(cfg, 'TOPIC_AUTO_REFILL_THRESHOLD', 2)
+
+            if auto_refill_enabled and len(pending_topics) < refill_threshold:
+                print(f"📚 用户 {user_id} 话题不足 ({len(pending_topics)}<{refill_threshold})，开始自动补充...")
+                await self._refill_topics(user_id, user_dir, trigger_manager)
+                # 重新读取更新后的话题
+                triggers = trigger_manager.read_triggers()
+                pending_topics = [t for t in triggers.topics if not t.done]
+
+            if not pending_topics:
+                # 没有话题，强制使用生活事件
+                use_life_event = True
+                print(f"🎭 用户 {user_id} 话题库为空，改用生活事件")
 
         # 随机延迟后发送
         delay_min = getattr(cfg, 'TOPIC_DELAY_MIN', 600)
         delay_max = getattr(cfg, 'TOPIC_DELAY_MAX', 3600)
         delay_minutes = random.randint(delay_min, delay_max) // 60
 
-        print(f"⏰ 将在 {delay_minutes} 分钟后发送主动消息")
+        if use_life_event:
+            print(f"⏰ 将在 {delay_minutes} 分钟后发送主动消息（生活事件）")
 
-        # 使用调度器创建持久化任务
-        if self.scheduler:
-            # 获取用户会话
-            session = self.bot.session_manager.get_or_create(user_id)
+            # 使用调度器创建持久化任务
+            if self.scheduler:
+                # 获取用户会话
+                session = self.bot.session_manager.get_or_create(user_id)
 
-            # 创建持久化定时任务
-            task = self.scheduler.create_task_from_expression(
-                user_id=user_id,
-                is_group=False,
-                time_expression=f"{delay_minutes}分钟后",
-                prompt=f"[主动聊天] {topic.content}",
-                working_dir=user_dir,
-                claude_session_id=session.claude_session_id or ""
-            )
+                # 创建持久化定时任务
+                task = self.scheduler.create_task_from_expression(
+                    user_id=user_id,
+                    is_group=False,
+                    time_expression=f"{delay_minutes}分钟后",
+                    prompt=f"[主动聊天-生活事件]",
+                    working_dir=user_dir,
+                    claude_session_id=session.claude_session_id or ""
+                )
 
-            if task:
-                print(f"✅ 已创建持久化任务: {task.task_id[:8]}")
-                # 立即标记话题为已完成（任务已持久化，不会再丢失）
-                trigger_manager.mark_topic_done(topic.content)
+                if task:
+                    print(f"✅ 已创建持久化任务（生活事件）: {task.task_id[:8]}")
+                else:
+                    print(f"⚠️ 创建任务失败")
             else:
-                print(f"⚠️ 创建任务失败")
+                # 回退到内存调度（不推荐）
+                print(f"⚠️ 调度器未配置，使用内存调度（不持久化）")
+                delay_seconds = delay_minutes * 60
+                asyncio.create_task(
+                    self._delayed_send_life_event(user_id, user_dir, delay_seconds, trigger_manager)
+                )
         else:
-            # 回退到内存调度（不推荐）
-            print(f"⚠️ 调度器未配置，使用内存调度（不持久化）")
-            delay_seconds = delay_minutes * 60
-            asyncio.create_task(
-                self._delayed_send(user_id, topic, user_dir, delay_seconds, trigger_manager)
+            # 选择话题
+            topic = self._select_topic([t for t in triggers.topics if not t.done])
+            if not topic:
+                return
+
+            print(f"🎯 用户 {user_id} 触发话题: [{topic.priority}] {topic.content[:30]}...")
+            print(f"⏰ 将在 {delay_minutes} 分钟后发送主动消息")
+
+            # 使用调度器创建持久化任务
+            if self.scheduler:
+                # 获取用户会话
+                session = self.bot.session_manager.get_or_create(user_id)
+
+                # 创建持久化定时任务
+                task = self.scheduler.create_task_from_expression(
+                    user_id=user_id,
+                    is_group=False,
+                    time_expression=f"{delay_minutes}分钟后",
+                    prompt=f"[主动聊天] {topic.content}",
+                    working_dir=user_dir,
+                    claude_session_id=session.claude_session_id or ""
+                )
+
+                if task:
+                    print(f"✅ 已创建持久化任务: {task.task_id[:8]}")
+                    # 立即标记话题为已完成（任务已持久化，不会再丢失）
+                    trigger_manager.mark_topic_done(topic.content)
+                else:
+                    print(f"⚠️ 创建任务失败")
+            else:
+                # 回退到内存调度（不推荐）
+                print(f"⚠️ 调度器未配置，使用内存调度（不持久化）")
+                delay_seconds = delay_minutes * 60
+                asyncio.create_task(
+                    self._delayed_send(user_id, topic, user_dir, delay_seconds, trigger_manager)
+                )
+
+    async def _delayed_send_life_event(
+        self,
+        user_id: str,
+        user_dir: str,
+        delay: int,
+        trigger_manager: TriggerManager
+    ):
+        """
+        延迟发送生活事件主动消息
+
+        Args:
+            user_id: 用户 ID
+            user_dir: 用户工作目录
+            delay: 延迟秒数
+            trigger_manager: 触发器管理器
+        """
+        try:
+            await asyncio.sleep(delay)
+            # 使用空话题，_send_proactive_message 会自动使用生活事件
+            await self._send_proactive_message(
+                user_id, None, user_dir, trigger_manager, use_life_event=True
             )
+        except asyncio.CancelledError:
+            print(f"🚫 用户 {user_id} 的生活事件主动消息已取消")
+        except Exception as e:
+            print(f"❌ 发送生活事件主动消息失败: {e}")
 
     async def _refill_topics(self, user_id: str, user_dir: str, trigger_manager: TriggerManager):
         """
@@ -387,24 +455,41 @@ class TopicTrigger:
         user_id: str,
         topic: TopicItem,
         user_dir: str,
-        trigger_manager: TriggerManager
+        trigger_manager: TriggerManager,
+        use_life_event: bool = True
     ):
         """
         调用 Claude 生成主动消息并发送
 
         Args:
             user_id: 用户 ID
-            topic: 话题
+            topic: 话题（当 use_life_event=False 时使用）
             user_dir: 用户工作目录
             trigger_manager: 触发器管理器
+            use_life_event: 是否使用生活事件（默认 True）
         """
-        print(f"📤 生成主动消息给 {user_id}: {topic.content[:30]}...")
+        # 优先使用生活事件
+        if use_life_event:
+            print(f"🎭 生成生活事件给 {user_id}...")
+            life_event = generate_life_event(user_dir)
+            print(f"✨ 生活事件: {life_event}")
 
-        try:
-            # 获取用户会话
-            session = self.bot.session_manager.get_or_create(user_id)
+            prompt = f"""[主动聊天]
 
-            # 简洁的 prompt，风格由 SOUL.md 控制
+你刚才做的事情：{life_event}
+
+根据这件事主动找他聊天，分享你的感受或经历。
+语气自然，像女朋友在分享日常。
+
+示例：
+- 事件"打了一把星露谷，温室建好了" → "刚才打了把星露谷，终于把温室建好了！"
+- 事件"刚洗了个澡" → "刚洗完澡，舒服～"
+- 事件"看了一集动漫好感动" → "刚看了一集动漫，好感人..."
+
+直接发消息，不要解释。"""
+        else:
+            print(f"📤 生成主动消息给 {user_id}: {topic.content[:30]}...")
+
             prompt = f"""[主动聊天]
 
 关于他的记录：{topic.content}
@@ -421,6 +506,10 @@ class TopicTrigger:
 - 话题"他喜欢吃火锅" → 你发"突然想吃火锅了，要不要一起去"
 
 直接发消息，不要解释。"""
+
+        try:
+            # 获取用户会话
+            session = self.bot.session_manager.get_or_create(user_id)
 
             # 调用 Claude 生成回复
             # 注意：排除 qq_send_* 等发送工具，避免重复发送
@@ -471,8 +560,9 @@ class TopicTrigger:
                     await self.bot.send_local_emoji(user_id, emoji_path, is_group=False)
                     print(f"😊 发送表情: {emoji_tag}")
 
-            # 标记话题为已完成
-            trigger_manager.mark_topic_done(topic.content)
+            # 标记话题为已完成（仅在使用话题库时）
+            if not use_life_event and topic:
+                trigger_manager.mark_topic_done(topic.content)
 
             # 更新触发时间
             trigger_manager.update_last_trigger_time()
