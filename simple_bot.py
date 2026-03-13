@@ -38,6 +38,11 @@ from scheduler import TaskScheduler
 from trigger_manager import TriggerManager
 from topic_trigger import TopicTrigger
 from emotion_analyzer import get_emoji_suggestion
+from reply_delay import (
+    calculate_initial_delay,
+    calculate_per_message_delay,
+    get_delay_info
+)
 
 
 # ========== 日志输出重定向 ==========
@@ -551,7 +556,7 @@ class SimpleClaudeBot:
             print(f"⚠️ API 请求超时: {action}")
             return {"status": "failed", "error": "timeout"}
 
-    async def send_private_msg(self, user_id: str, message: str, split_by_empty_line: bool = False):
+    async def send_private_msg(self, user_id: str, message: str, split_by_empty_line: bool = False, per_message_delays: list = None):
         """发送私聊消息"""
         import uuid
         call_id = str(uuid.uuid4())[:8]  # 唯一标识这次调用
@@ -584,10 +589,16 @@ class SimpleClaudeBot:
                 })
                 # 只打印一次日志
                 print(f"📤 [{call_id}-{idx}] API响应: status={result.get('status')}, retcode={result.get('retcode')}")
-                if len(parts) > 1:
-                    await asyncio.sleep(1.5)  # 多条消息间隔，避免被限速
+                # 使用智能分条延迟替代固定延迟
+                if len(parts) > 1 and idx < len(parts) - 1:
+                    if per_message_delays and idx < len(per_message_delays):
+                        delay = per_message_delays[idx]
+                    else:
+                        delay = calculate_per_message_delay(part)
+                    print(f"   ⏳ 分条延迟: {delay}s")
+                    await asyncio.sleep(delay)
 
-    async def send_group_msg(self, group_id: str, message: str, split_by_empty_line: bool = False):
+    async def send_group_msg(self, group_id: str, message: str, split_by_empty_line: bool = False, per_message_delays: list = None):
         """发送群消息"""
         if split_by_empty_line:
             # 按空行拆分，模拟真人逐条发送
@@ -596,7 +607,7 @@ class SimpleClaudeBot:
         else:
             parts = [message]
 
-        for part in parts:
+        for idx, part in enumerate(parts):
             # 分段发送超长消息
             while len(part) > MAX_MESSAGE_LENGTH:
                 chunk = part[:MAX_MESSAGE_LENGTH]
@@ -612,8 +623,14 @@ class SimpleClaudeBot:
                     "group_id": int(group_id),
                     "message": part
                 })
-                if len(parts) > 1:
-                    await asyncio.sleep(1.5)  # 多条消息间隔，避免被限速
+                # 使用智能分条延迟替代固定延迟
+                if len(parts) > 1 and idx < len(parts) - 1:
+                    if per_message_delays and idx < len(per_message_delays):
+                        delay = per_message_delays[idx]
+                    else:
+                        delay = calculate_per_message_delay(part)
+                    print(f"   ⏳ 分条延迟: {delay}s")
+                    await asyncio.sleep(delay)
 
     async def send_image(self, user_id: str, image_url: str, is_group: bool = False, workspace_dir: str = None):
         """发送图片消息
@@ -977,6 +994,11 @@ class SimpleClaudeBot:
         if message.startswith("/"):
             response = await self.handle_command(message, user_id)
             if response:
+                # 命令响应也需要延迟（更短）
+                delay = calculate_reply_delay(response)
+                if delay > 2.0:
+                    delay = 2.0  # 命令响应最多等2秒
+                await asyncio.sleep(delay)
                 if message_type == "private":
                     await self.send_private_msg(user_id, response)
                 elif message_type == "group":
@@ -1100,10 +1122,24 @@ class SimpleClaudeBot:
 
                 target_id = str(event.get("group_id")) if is_group else user_id
 
+                # 先拆分消息，用于计算延迟
+                split_parts = re.split(r'\n\s*\n', clean_text)
+                split_parts = [p.strip() for p in split_parts if p.strip()]
+
+                # 计算延迟信息
+                delay_info = get_delay_info(split_parts)
+                initial_delay = delay_info["initial"]
+                per_message_delays = delay_info["per_message"]
+
+                print(f"⏱️ 初始延迟: {initial_delay}s, 分条延迟: {per_message_delays}")
+
+                # 等待初始延迟（模拟看到消息+思考+开始打字）
+                await asyncio.sleep(initial_delay)
+
                 if is_group:
-                    await self.send_group_msg(target_id, clean_text, split_by_empty_line=True)
+                    await self.send_group_msg(target_id, clean_text, split_by_empty_line=True, per_message_delays=per_message_delays)
                 else:
-                    await self.send_private_msg(target_id, clean_text, split_by_empty_line=True)
+                    await self.send_private_msg(target_id, clean_text, split_by_empty_line=True, per_message_delays=per_message_delays)
 
                 # 随机发送表情
                 if emoji_tag and emoji_tag not in ("无", "嗯") and self.should_send_emoji():

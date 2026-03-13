@@ -1,0 +1,142 @@
+"""
+回复延迟模块
+
+模拟人类回复消息的自然延迟，让bot更像真人。
+人类不会秒回，需要时间思考和打字。
+
+分条延迟设计：
+- 初始延迟：第一条消息发送前等待（模拟看到消息+思考）
+- 分条延迟： 每条消息之间等待（模拟打字时间）
+"""
+
+import random
+import re
+from dataclasses import dataclass
+from typing import Optional, List
+
+
+@dataclass
+class DelayConfig:
+    """
+    延迟配置
+
+    参考数据（人类打字速度）：
+    - 英文平均：40 WPM ≈ 每字符 0.3 秒
+    - 中文拼音平均：60-90 字/分钟 ≈ 每字 0.67-1 秒
+    - 手机打字：约 36 WPM，更慢
+
+    模拟手机发消息的打字延迟，取适中值。
+    """
+    enabled: bool = True
+    # 初始延迟（第一条消息发送前）
+    initial_min: float = 1.5      # 最小初始延迟
+    initial_max: float = 4.0      # 最大初始延迟
+    # 分条延迟（每条消息之间）
+    per_message_min: float = 1.0   # 最小分条延迟（秒）
+    per_message_max: float = 5.0   # 最大分条延迟（秒）
+    per_char_delay: float = 0.12   # 每字符打字延迟（秒）≈ 每分钟 500 字
+    # 消息长度影响
+    long_message_threshold: int = 50   # 长消息阈值（超过此长度算长消息）
+    long_message_extra: float = 0.5    # 长消息额外延迟
+
+
+# 默认配置
+DEFAULT_CONFIG = DelayConfig()
+
+
+def calculate_initial_delay(total_length: int, config: DelayConfig = None) -> float:
+    """
+    计算初始延迟（第一条消息发送前）
+
+    Args:
+        total_length: 所有消息总长度
+        config: 延迟配置
+
+    Returns:
+        初始延迟（秒）
+    """
+    if config is None:
+        config = DEFAULT_CONFIG
+
+    if not config.enabled:
+        return 0.0
+
+    # 基础延迟：随机在范围内
+    base_delay = random.uniform(config.initial_min, config.initial_max)
+
+    # 长回复额外延迟
+    if total_length > config.long_message_threshold:
+        extra = min(config.long_message_extra,
+                        (total_length - config.long_message_threshold) * 0.02)
+        base_delay += extra
+
+    # 添加随机波动
+    final_delay = base_delay * random.uniform(0.9, 1.1)
+
+    return round(final_delay, 2)
+
+
+def calculate_per_message_delay(message: str, config: DelayConfig = None) -> float:
+    """
+    计算每条消息之间的延迟
+
+    Args:
+        message: 单条消息内容
+        config: 延迟配置
+
+    Returns:
+        分条延迟（秒）
+    """
+    if config is None:
+        config = DEFAULT_CONFIG
+
+    if not config.enabled:
+        return 0.0
+
+    # 根据消息长度计算打字时间
+    char_count = len(message)
+    typing_delay = char_count * config.per_char_delay
+
+    # 限制在合理范围内
+    delay = max(config.per_message_min, min(config.per_message_max, typing_delay))
+
+    # 添加随机波动
+    delay *= random.uniform(0.8, 1.2)
+
+    return round(delay, 2)
+
+
+def get_delay_info(messages: List[str], config: DelayConfig = None) -> dict:
+    """
+    获取延迟信息（用于日志）
+
+    Args:
+        messages: 消息列表
+        config: 延迟配置
+
+    Returns:
+        包含初始延迟和分条延迟的信息
+    """
+    if config is None:
+        config = DEFAULT_CONFIG
+
+    if not config.enabled:
+        return {"initial": 0, "per_message": []}
+
+    total_length = sum(len(m) for m in messages)
+    initial = calculate_initial_delay(total_length, config)
+    per_message = [calculate_per_message_delay(m, config) for m in messages]
+
+    return {
+        "initial": initial,
+        "per_message": per_message
+    }
+
+
+# ========== 便捷函数 ==========
+
+def get_initial_delay(total_length: int) -> float:
+    """便捷函数：获取初始延迟"""
+    return calculate_initial_delay(total_length)
+
+
