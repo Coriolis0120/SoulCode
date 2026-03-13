@@ -37,6 +37,7 @@ from claude_wrapper import ClaudeCodeWrapper
 from scheduler import TaskScheduler
 from trigger_manager import TriggerManager
 from topic_trigger import TopicTrigger
+from emotion_analyzer import get_emoji_suggestion
 
 
 # ========== 日志输出重定向 ==========
@@ -122,6 +123,7 @@ class SimpleClaudeBot:
     def parse_emoji_tag(self, response_text: str) -> tuple:
         """
         从回复中解析情绪标签并返回清理后的文本
+        如果没有标签，自动使用情绪分析器检测
 
         Args:
             response_text: Claude 的原始回复
@@ -138,6 +140,12 @@ class SimpleClaudeBot:
             # 移除标签（大小写不敏感）
             clean_text = re.sub(EMOJI_TAG_PATTERN_IGNORE_CASE, '', response_text).strip()
             return clean_text, emoji_tag
+
+        # 没有找到标签，使用情绪分析器自动检测
+        suggested_emotion, confidence = get_emoji_suggestion(response_text)
+        if suggested_emotion and confidence >= 0.6:
+            print(f"🎨 情绪分析器检测到情绪: {suggested_emotion} (置信度: {confidence:.2f})")
+            return response_text, suggested_emotion
 
         return response_text, None
 
