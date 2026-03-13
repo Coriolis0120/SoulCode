@@ -1147,26 +1147,24 @@ class SimpleClaudeBot:
                         tool_name = output.get('name', 'unknown')
                         tool_input = output.get('input', {})
 
-                        # 根据工具类型生成友好的状态描述
-                        status_msg = None
-                        if tool_name == 'Read':
-                            status_msg = "📖 读取文件..."
-                        elif tool_name == 'Write':
-                            status_msg = "✏️ 创建文件..."
-                        elif tool_name == 'Edit':
-                            status_msg = "✏️ 编辑文件..."
-                        elif tool_name == 'Glob':
-                            status_msg = "🔍 搜索文件..."
-                        elif tool_name == 'Grep':
-                            status_msg = "🔍 搜索内容..."
-                        elif tool_name == 'Bash':
-                            status_msg = "⚡ 执行命令..."
-                        elif tool_name.startswith('mcp__'):
-                            # MCP 工具简化显示
-                            short_name = tool_name.replace('mcp__', '').split('__')[-1]
-                            status_msg = f"🔧 {short_name}..."
-                        else:
-                            status_msg = f"🔧 处理中..."
+                        # 随机选择更人性化的状态消息
+                        human_status_messages = [
+                            "💭 思考中...",
+                            "🤔 想想...",
+                            "⚡ 工作中...",
+                            "💻 敲代码...",
+                            "🔧 处理中...",
+                            "📝 写东西...",
+                            "🎯 忙着呢...",
+                            "🌙 摸鱼中...",
+                            "☕ 摸会儿鱼...",
+                            "🧠 思考人生...",
+                            "✨ 精力充沛中...",
+                            "😴 有点困但还是在工作...",
+                            "🎮 一边玩游戏一边干活...",
+                            "📺 看剧摸鱼中...",
+                        ]
+                        status_msg = random.choice(human_status_messages)
 
                         # 立即发送状态消息
                         if status_msg:
