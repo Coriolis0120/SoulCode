@@ -960,6 +960,11 @@ class SimpleClaudeBot:
 
         print(f"📩 [{message_type}] {user_id}: {message[:50]}...", flush=True)
 
+        # 标记用户已回复（用于主动聊天机制）
+        from trigger_manager import TriggerManager
+        trigger_manager = TriggerManager(workspace_dir)
+        trigger_manager.set_user_replied()
+
         # 处理命令
         if message.startswith("/"):
             response = await self.handle_command(message, user_id)

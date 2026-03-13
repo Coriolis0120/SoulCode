@@ -282,6 +282,11 @@ class TopicTrigger:
         cfg = get_config()
         now = datetime.now()
 
+        # 0. 检查是否在等待用户回复（发送主动消息后用户没回复）
+        if not getattr(triggers, 'user_replied_since_proactive', True):
+            print(f"⏳ 用户 {user_id} 未回复上次主动消息，跳过")
+            return False
+
         # 1. 检查时间间隔（距离上次主动消息）
         min_interval_hours = getattr(cfg, 'TOPIC_MIN_INTERVAL_HOURS', 4)
         if triggers.last_trigger_time:
@@ -471,6 +476,9 @@ class TopicTrigger:
 
             # 更新触发时间
             trigger_manager.update_last_trigger_time()
+
+            # 记录已发送主动消息，等待用户回复
+            trigger_manager.set_proactive_sent()
 
             print(f"✅ 主动消息已发送给 {user_id}")
 

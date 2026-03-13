@@ -25,6 +25,9 @@ class TriggerData:
     topics: List[TopicItem] = field(default_factory=list)
     last_trigger_time: Optional[datetime] = None
     min_interval_hours: int = 4
+    # 主动聊天回复追踪
+    last_proactive_sent_time: Optional[datetime] = None  # 上次发送主动消息的时间
+    user_replied_since_proactive: bool = True  # 用户是否在上次主动消息后回复过（默认True允许首次触发）
 
 
 class TriggerManager:
@@ -90,6 +93,20 @@ class TriggerManager:
         interval_match = re.search(r'min_interval_hours:\s*(\d+)', content)
         if interval_match:
             triggers.min_interval_hours = int(interval_match.group(1))
+
+        # 解析主动聊天回复追踪
+        proactive_time_match = re.search(r'last_proactive_sent_time:\s*(.+)', content)
+        if proactive_time_match:
+            try:
+                time_str = proactive_time_match.group(1).strip()
+                if time_str and time_str != "无":
+                    triggers.last_proactive_sent_time = datetime.fromisoformat(time_str)
+            except Exception:
+                pass
+        replied_match = re.search(r'user_replied_since_proactive:\s*(\w+)', content)
+        if replied_match:
+            triggers.user_replied_since_proactive = replied_match.group(1).lower() == 'true'
+
         return triggers
     def add_topic(self, priority: str, content: str, check_recent_hours: int = None) -> bool:
         """
@@ -147,6 +164,23 @@ class TriggerManager:
         triggers = self.read_triggers()
         triggers.last_trigger_time = datetime.now()
         self._write_triggers(triggers)
+
+    def set_proactive_sent(self):
+        """记录发送了主动消息"""
+        triggers = self.read_triggers()
+        triggers.last_proactive_sent_time = datetime.now()
+        triggers.user_replied_since_proactive = False  # 等待用户回复
+        self._write_triggers(triggers)
+        print(f"📝 已记录主动消息发送，等待用户回复")
+
+    def set_user_replied(self):
+        """记录用户回复了（在主动消息之后）"""
+        triggers = self.read_triggers()
+        if not triggers.user_replied_since_proactive:
+            triggers.user_replied_since_proactive = True
+            self._write_triggers(triggers)
+            print(f"📝 已记录用户回复")
+
     def get_pending_topics(self) -> List[TopicItem]:
         """获取未完成的话题"""
         triggers = self.read_triggers()
@@ -240,6 +274,11 @@ class TriggerManager:
         last_time_str = last_time.isoformat() if last_time else "无"
         lines.append(f"- last_trigger_time: {last_time_str}")
         lines.append(f"- min_interval_hours: {triggers.min_interval_hours}")
+        # 主动聊天回复追踪
+        proactive_time = triggers.last_proactive_sent_time
+        proactive_time_str = proactive_time.isoformat() if proactive_time else "无"
+        lines.append(f"- last_proactive_sent_time: {proactive_time_str}")
+        lines.append(f"- user_replied_since_proactive: {triggers.user_replied_since_proactive}")
         lines.append("")
         return '\n'.join(lines)
 # 测试代码
