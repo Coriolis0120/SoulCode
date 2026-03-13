@@ -30,7 +30,10 @@ qq-claude-bot/
 ├── trigger_manager.py   # 话题触发器管理
 ├── topic_trigger.py     # 主动聊天触发器
 ├── topic_searcher.py    # 话题搜索器（可独立运行）
-├── config.py            # 配置文件（含系统提示词、表情映射）
+├── reply_delay.py       # 回复延迟模拟（模拟真人打字）
+├── time_context.py      # 时间上下文感知（根据时间调整行为）
+├── emotion_state.py     # 情绪状态连续性（跨对话保持情绪）
+├── config.py            # 配置文件（含系统提示词、表情映射、功能开关）
 ├── qq_mcp_server.py     # MCP Server（QQ 工具）
 ├── bot.py               # 基于 ncatbot 的替代实现（备用）
 ├── test_*.py            # 测试文件
@@ -81,7 +84,7 @@ env -i HOME=$HOME PATH="$PATH" claude -p "回复你好" --output-format stream-j
 
 | 文件 | 职责 |
 |------|------|
-| `simple_bot.py` | QQ Bot 主程序：WebSocket 连接、消息处理、API 调用、图片/文件/表情发送 |
+| `simple_bot.py` | QQ Bot 主程序：WebSocket 连接、消息处理、API 调用、图片/文件/表情发送、/config 命令 |
 | `claude_wrapper.py` | Claude Code CLI 封装：子进程调用、NDJSON 解析、危险命令过滤 |
 | `session_manager.py` | 会话管理：用户会话、claude_session_id 持久化到 `workspace/sessions.json` |
 | `scheduler.py` | 定时任务调度器：支持延时/定时发送消息，任务持久化到 `workspace/scheduled_tasks.json` |
@@ -89,7 +92,10 @@ env -i HOME=$HOME PATH="$PATH" claude -p "回复你好" --output-format stream-j
 | `trigger_manager.py` | 话题触发器管理：读写 TRIGGERS.md，管理话题优先级和状态 |
 | `topic_trigger.py` | 主动聊天触发器：定期检查是否应该发送主动消息 |
 | `topic_searcher.py` | 话题搜索器：从网络搜索话题并补充到 TRIGGERS.md（可独立运行） |
-| `config.py` | 配置：Napcat 地址、白名单、系统提示词、危险命令列表、表情映射、话题触发器配置 |
+| `reply_delay.py` | 回复延迟模拟：根据消息长度计算打字延迟，让回复更像真人 |
+| `time_context.py` | 时间上下文感知：根据时间段调整延迟和行为（深夜困倦等） |
+| `emotion_state.py` | 情绪状态连续性：跨对话保持情绪状态，让交互更连贯 |
+| `config.py` | 配置：Napcat 地址、白名单、系统提示词、功能开关、表情映射、话题触发器配置 |
 | `qq_mcp_server.py` | MCP Server：提供 qq_send_file、qq_send_image、qq_send_message、qq_download_image、qq_schedule_message 等工具（通过环境变量获取用户信息） |
 
 > 注：`bot.py` 是基于 ncatbot 库的替代实现，当前主要使用 `simple_bot.py`
@@ -263,6 +269,23 @@ TOPIC_AUTO_REFILL_THRESHOLD = 2       # 触发补充的话题数阈值
 | `/help` | 显示帮助信息 |
 | `/status` | 查看当前会话状态 |
 | `/soul` | 查看专属人格设定 |
+| `/config` | 查看所有功能开关状态 |
+| `/config <功能> on/off` | 开启/关闭指定功能 |
+
+### /config 功能开关
+
+支持的功能名称（可用别名）：
+- `typing` / `delay` / `打字` - 打字延迟模拟
+- `time` / `时间` - 时间上下文感知
+- `emotion` / `情绪` - 情绪状态连续性
+- `emoji` / `表情` - 表情发送
+- `topic` / `trigger` / `主动聊天` - 主动聊天触发器
+- `refill` / `补充` - 话题自动补充
+- `scheduler` / `定时` - 定时消息调度器
+
+示例：
+- `/config typing off` - 关闭打字延迟
+- `/config 表情 on` - 开启表情发送
 
 ## 配置
 
