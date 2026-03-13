@@ -43,7 +43,7 @@ from reply_delay import (
     calculate_per_message_delay,
     get_delay_info
 )
-from time_context import get_time_context, adjust_delay as time_adjust_delay
+from time_context import get_time_context, adjust_delay as time_adjust_delay, is_time_context_enabled
 from emotion_state import EmotionStateManager
 
 
@@ -1398,6 +1398,8 @@ AI: {ai_response}
 /help - 显示帮助
 /status - 查看状态
 /soul - 查看/管理你的人格设定
+/config - 查看功能开关状态
+/config <功能> on/off - 开启/关闭功能
 
 直接发送消息即可与 Claude 对话。
 Claude 可以帮你编写代码、处理文件、回答问题。
@@ -1441,7 +1443,139 @@ SOUL.md 是你的专属人格设定文件，可以定义：
 
 或者直接说：「我想自定义你的人格」"""
 
+        elif cmd.startswith("/config"):
+            # 处理配置命令
+            return self._handle_config_command(command)
+
         return None
+
+    def _handle_config_command(self, command: str) -> str:
+        """
+        处理 /config 命令
+
+        用法:
+        /config - 查看所有功能开关状态
+        /config <功能名> - 查看指定功能状态
+        /config <功能名> on/off - 开启/关闭功能
+        /config help - 显示帮助
+        """
+        parts = command.strip().split()
+        import config as bot_config
+
+        # 功能名映射（支持别名）
+        FEATURE_ALIASES = {
+            "typing": "TYPING_DELAY_ENABLED",
+            "delay": "TYPING_DELAY_ENABLED",
+            "打字": "TYPING_DELAY_ENABLED",
+            "time": "TIME_CONTEXT_ENABLED",
+            "时间": "TIME_CONTEXT_ENABLED",
+            "emotion": "EMOTION_STATE_ENABLED",
+            "情绪": "EMOTION_STATE_ENABLED",
+            "emoji": "EMOJI_ENABLED",
+            "表情": "EMOJI_ENABLED",
+            "topic": "TOPIC_TRIGGER_ENABLED",
+            "trigger": "TOPIC_TRIGGER_ENABLED",
+            "主动聊天": "TOPIC_TRIGGER_ENABLED",
+            "refill": "TOPIC_AUTO_REFILL_ENABLED",
+            "补充": "TOPIC_AUTO_REFILL_ENABLED",
+            "scheduler": "SCHEDULER_ENABLED",
+            "定时": "SCHEDULER_ENABLED",
+        }
+
+        # 功能显示名
+        FEATURE_NAMES = {
+            "TYPING_DELAY_ENABLED": "打字延迟模拟",
+            "TIME_CONTEXT_ENABLED": "时间上下文感知",
+            "EMOTION_STATE_ENABLED": "情绪状态连续性",
+            "EMOJI_ENABLED": "表情发送",
+            "TOPIC_TRIGGER_ENABLED": "主动聊天触发器",
+            "TOPIC_AUTO_REFILL_ENABLED": "话题自动补充",
+            "SCHEDULER_ENABLED": "定时消息调度器",
+        }
+
+        ALL_FEATURES = [
+            "TYPING_DELAY_ENABLED",
+            "TIME_CONTEXT_ENABLED",
+            "EMOTION_STATE_ENABLED",
+            "EMOJI_ENABLED",
+            "TOPIC_TRIGGER_ENABLED",
+            "TOPIC_AUTO_REFILL_ENABLED",
+            "SCHEDULER_ENABLED",
+        ]
+
+        # /config 或 /config help
+        if len(parts) == 1 or (len(parts) == 2 and parts[1].lower() == "help"):
+            return """⚙️ 配置命令帮助
+
+用法:
+/config - 查看所有功能开关状态
+/config <功能名> on/off - 开启/关闭功能
+/config help - 显示此帮助
+
+功能名（支持别名）:
+• typing / delay / 打字 - 打字延迟模拟
+• time / 时间 - 时间上下文感知
+• emotion / 情绪 - 情绪状态连续性
+• emoji / 表情 - 表情发送
+• topic / trigger / 主动聊天 - 主动聊天触发器
+• refill / 补充 - 话题自动补充
+• scheduler / 定时 - 定时消息调度器
+
+示例:
+/config typing off - 关闭打字延迟
+/config emoji on - 开启表情发送"""
+
+        # /config <功能名> [on/off]
+        if len(parts) >= 2:
+            feature_name = parts[1].lower()
+
+            # 查找配置项
+            config_key = FEATURE_ALIASES.get(feature_name)
+            if not config_key:
+                return f"⚠️ 未知功能: {feature_name}\n\n可用功能: typing, time, emotion, emoji, topic, refill, scheduler"
+
+            # 获取当前状态
+            current_value = getattr(bot_config, config_key, True)
+
+            if len(parts) == 2:
+                # 只查看状态
+                status = "✅ 开启" if current_value else "❌ 关闭"
+                return f"⚙️ {FEATURE_NAMES.get(config_key, config_key)}\n\n状态: {status}"
+
+            elif len(parts) == 3:
+                # 修改状态
+                action = parts[2].lower()
+                if action in ("on", "开", "开启", "true", "1"):
+                    new_value = True
+                elif action in ("off", "关", "关闭", "false", "0"):
+                    new_value = False
+                else:
+                    return f"⚠️ 无效操作: {action}\n\n使用 on 开启，off 关闭"
+
+                # 更新配置
+                setattr(bot_config, config_key, new_value)
+
+                # 更新模块级别的变量
+                if config_key == "TYPING_DELAY_ENABLED":
+                    from reply_delay import get_delay_config
+                    get_delay_config().enabled = new_value
+                elif config_key == "TIME_CONTEXT_ENABLED":
+                    global TIME_CONTEXT_ENABLED
+                    TIME_CONTEXT_ENABLED = new_value
+
+                status = "✅ 已开启" if new_value else "❌ 已关闭"
+                return f"⚙️ {FEATURE_NAMES.get(config_key, config_key)}\n\n{status}"
+
+        # 显示所有功能状态
+        status_lines = ["⚙️ 功能开关状态\n"]
+        for feature in ALL_FEATURES:
+            value = getattr(bot_config, feature, True)
+            status = "✅" if value else "❌"
+            name = FEATURE_NAMES.get(feature, feature)
+            status_lines.append(f"{status} {name}")
+
+        status_lines.append("\n💡 发送 /config help 查看详细帮助")
+        return "\n".join(status_lines)
 
     async def message_dispatcher(self):
         """后台任务：接收所有 WebSocket 消息并分发到对应队列"""
