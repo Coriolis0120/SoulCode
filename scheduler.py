@@ -341,6 +341,21 @@ class TaskScheduler:
                 if task.claude_session_id:
                     session.claude_session_id = task.claude_session_id
 
+                # 检查：如果是主动聊天类任务，用户未回复上次主动消息就跳过
+                is_proactive_type = any(tag in task.prompt for tag in [
+                    "[主动聊天]", "[主动聊天-生活事件]", "[主动聊天任务]", "[后续关心]"
+                ])
+                if is_proactive_type:
+                    from trigger_manager import TriggerManager
+                    trigger_manager = TriggerManager(task.working_dir)
+                    triggers = trigger_manager.read_triggers()
+                    # 如果用户未回复上次主动消息，跳过本次
+                    if not getattr(triggers, 'user_replied_since_proactive', True):
+                        logger.info(f"任务 {task.task_id} 用户未回复上次主动消息，跳过")
+                        task.status = 'completed'  # 标记完成但不执行
+                        self._save_tasks()
+                        return
+
                 # 处理 prompt：检测主动聊天任务
                 actual_prompt = task.prompt
                 is_proactive_chat = False
