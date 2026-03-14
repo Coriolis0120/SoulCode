@@ -388,34 +388,38 @@ class TaskScheduler:
 
                 # 发送回复（按空行拆分，模拟真人逐条发送）
                 if response_text:
-                    logger.info(f"任务 {task.task_id} 开始发送消息...")
-
-                    # 解析情绪标签（移除 [EMOJI:xxx] 标签）
-                    clean_text, emoji_tag = self.bot.parse_emoji_tag(response_text)
-                    logger.info(f"任务 {task.task_id} 情绪: {emoji_tag or '无'}")
-
-                    if task.is_group:
-                        await self.bot.send_group_msg(str(task.user_id), clean_text, split_by_empty_line=True)
+                    # 检测 [NO_REPLY] 标记 - 如果不需要回复就跳过发送
+                    if response_text.strip() == "[NO_REPLY]" or response_text.strip().startswith("[NO_REPLY]"):
+                        logger.info(f"任务 {task.task_id} 检测到 [NO_REPLY]，跳过发送消息")
                     else:
-                        await self.bot.send_private_msg(str(task.user_id), clean_text, split_by_empty_line=True)
+                        logger.info(f"任务 {task.task_id} 开始发送消息...")
 
-                    # 发送表情
-                    if emoji_tag and emoji_tag not in ("无", "嗯") and self.bot.should_send_emoji():
-                        emoji_path = self.bot.get_emoji_path(emoji_tag, session.working_dir)
-                        if emoji_path:
-                            await asyncio.sleep(0.3)
-                            await self.bot.send_local_emoji(str(task.user_id), emoji_path, task.is_group)
-                            logger.info(f"任务 {task.task_id} 发送表情: {emoji_tag}")
+                        # 解析情绪标签（移除 [EMOJI:xxx] 标签）
+                        clean_text, emoji_tag = self.bot.parse_emoji_tag(response_text)
+                        logger.info(f"任务 {task.task_id} 情绪: {emoji_tag or '无'}")
 
-                    # 如果是主动聊天任务，更新 last_trigger_time 并标记等待用户回复
-                    if "[主动聊天]" in task.prompt:
-                        from trigger_manager import TriggerManager
-                        trigger_manager = TriggerManager(task.working_dir)
-                        trigger_manager.update_last_trigger_time()
-                        trigger_manager.set_proactive_sent()  # 标记已发送主动消息，等待用户回复
-                        logger.info(f"任务 {task.task_id} 已更新 last_trigger_time 并标记等待用户回复")
+                        if task.is_group:
+                            await self.bot.send_group_msg(str(task.user_id), clean_text, split_by_empty_line=True)
+                        else:
+                            await self.bot.send_private_msg(str(task.user_id), clean_text, split_by_empty_line=True)
 
-                    logger.info(f"任务 {task.task_id} 执行完成")
+                        # 发送表情
+                        if emoji_tag and emoji_tag not in ("无", "嗯") and self.bot.should_send_emoji():
+                            emoji_path = self.bot.get_emoji_path(emoji_tag, session.working_dir)
+                            if emoji_path:
+                                await asyncio.sleep(0.3)
+                                await self.bot.send_local_emoji(str(task.user_id), emoji_path, task.is_group)
+                                logger.info(f"任务 {task.task_id} 发送表情: {emoji_tag}")
+
+                        # 如果是主动聊天任务，更新 last_trigger_time 并标记等待用户回复
+                        if "[主动聊天]" in task.prompt:
+                            from trigger_manager import TriggerManager
+                            trigger_manager = TriggerManager(task.working_dir)
+                            trigger_manager.update_last_trigger_time()
+                            trigger_manager.set_proactive_sent()  # 标记已发送主动消息，等待用户回复
+                            logger.info(f"任务 {task.task_id} 已更新 last_trigger_time 并标记等待用户回复")
+
+                        logger.info(f"任务 {task.task_id} 执行完成")
                 else:
                     logger.warning(f"任务 {task.task_id} 响应为空，跳过发送")
 
