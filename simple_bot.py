@@ -1199,6 +1199,12 @@ class SimpleClaudeBot:
 
                 # 发送最终响应
                 response_text = full_response.strip()
+
+                # 检测 [NO_REPLY] 标记 - 如果不需要回复就跳过发送
+                if response_text.strip() == "[NO_REPLY]" or response_text.startswith("[NO_REPLY]"):
+                    print(f"🔇 检测到 [NO_REPLY]，跳过发送消息")
+                    return
+
                 if not response_text:
                     response_text = "（无响应）"
 
