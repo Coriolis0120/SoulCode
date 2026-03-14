@@ -874,7 +874,19 @@ class SimpleClaudeBot:
             return False
 
     # 消息合并延迟（秒）
-    MESSAGE_MERGE_DELAY = 5.0
+    MESSAGE_MERGE_DELAY = 5.0  # 纯文字消息
+    MESSAGE_MERGE_DELAY_MEDIA = 15.0  # 图片/文件消息
+
+    def _event_has_media(self, event: dict) -> bool:
+        """检查事件是否包含图片或文件"""
+        message_arr = event.get("message", [])
+        if isinstance(message_arr, list):
+            for seg in message_arr:
+                if isinstance(seg, dict):
+                    seg_type = seg.get("type", "")
+                    if seg_type in ("image", "file"):
+                        return True
+        return False
 
     async def queue_message(self, event: dict, user_id: str, is_group: bool = False):
         """缓冲消息，等待可能的后续消息"""
@@ -893,21 +905,26 @@ class SimpleClaudeBot:
 
         # 追加消息
         self.message_buffers[buffer_key].append(event)
-        print(f"📝 缓冲消息 [{buffer_key}]: {message[:30]}... (共 {len(self.message_buffers[buffer_key])} 条)")
+
+        # 检查是否包含图片/文件
+        has_media = self._event_has_media(event)
+        delay = self.MESSAGE_MERGE_DELAY_MEDIA if has_media else self.MESSAGE_MERGE_DELAY
+
+        print(f"📝 缓冲消息 [{buffer_key}]: {message[:30] if message else '(媒体)'}... (共 {len(self.message_buffers[buffer_key])} 条, 等待 {delay}s)")
 
         # 取消旧计时器
         if buffer_key in self.message_timers:
             self.message_timers[buffer_key].cancel()
 
-        # 创建新计时器
+        # 创建新计时器（传入延迟时间）
         self.message_timers[buffer_key] = asyncio.create_task(
-            self.process_buffered_messages(buffer_key)
+            self.process_buffered_messages(buffer_key, delay)
         )
 
-    async def process_buffered_messages(self, buffer_key: str):
+    async def process_buffered_messages(self, buffer_key: str, delay: float = 5.0):
         """计时器到期后处理合并的消息"""
         try:
-            await asyncio.sleep(self.MESSAGE_MERGE_DELAY)
+            await asyncio.sleep(delay)
         except asyncio.CancelledError:
             # 计时器被取消（有新消息到达）
             return
@@ -1122,6 +1139,7 @@ class SimpleClaudeBot:
         text_parts = []  # 收集 text 类型的输出
         final_result = None  # result 类型的最终输出
         claude_session_id = None
+        in_tool_call = False  # 是否在工具调用中（工具调用期间不收集文字）
 
         async with user_lock:  # 获取用户锁，确保同一用户同一时间只有一个对话
             try:
@@ -1134,8 +1152,8 @@ class SimpleClaudeBot:
                     if output_type in ['system', 'result'] and output.get('session_id'):
                         claude_session_id = output.get('session_id')
 
-                    if output_type == 'text' and content:
-                        # 收集 text 输出（如果 result 没返回则使用这些）
+                    if output_type == 'text' and content and not in_tool_call:
+                        # 只在非工具调用期间收集 text 输出
                         text_parts.append(content)
                         print(f"📄 收集 text: {len(content)} 字符")
                     elif output_type == 'result' and content:
@@ -1144,6 +1162,7 @@ class SimpleClaudeBot:
                         print(f"🎯 收到 result: {len(content)} 字符")
                     elif output_type == 'tool':
                         # 工具调用时立即发送简短状态消息
+                        in_tool_call = True  # 标记进入工具调用模式，不再收集文字
                         tool_name = output.get('name', 'unknown')
                         tool_input = output.get('input', {})
 
