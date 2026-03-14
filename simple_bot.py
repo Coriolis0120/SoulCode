@@ -1362,23 +1362,10 @@ AI 回复：{ai_response}
     async def _update_triggers_with_subagent(self, working_dir: str, user_msg: str, ai_response: str):
         """
         使用 sub-agent 更新 TRIGGERS.md
-        """
+
+        sub-agent 会自己读取 TRIGGERS.md 进行去重检查，        """
         async with self._trigger_update_lock:
             try:
-                # 读取文件
-                memory_path = os.path.join(working_dir, "MEMORY.md")
-                triggers_path = os.path.join(working_dir, "TRIGGERS.md")
-
-                memory_content = ""
-                if os.path.exists(memory_path):
-                    with open(memory_path, 'r', encoding='utf-8') as f:
-                        memory_content = f.read()
-
-                triggers_content = ""
-                if os.path.exists(triggers_path):
-                    with open(triggers_path, 'r', encoding='utf-8') as f:
-                        triggers_content = f.read()
-
                 from config import TOPIC_DEDUP_HOURS, TRIGGER_UPDATE_TIMEOUT
 
                 now_str = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
@@ -1389,23 +1376,20 @@ AI 回复：{ai_response}
 用户: {user_msg}
 AI: {ai_response}
 
-用户记忆:
-{memory_content[:500] if memory_content else "暂无"}
-
-当前话题:
-{triggers_content if triggers_content else "暂无"}
-
 任务:
-1. 提取可用话题（用户兴趣、可关心的事）
-2. 检查重复：查看话题后的时间戳 @YYYY-MM-DDTHH:MM:SS
+1. 先用 Read 工具读取 TRIGGERS.md（如果存在）
+2. 提取可用话题（用户兴趣、可关心的事）
+3. 检查重复：
+   - 读取 TRIGGERS.md 中的话题和时间戳
    - 如果 {TOPIC_DEDUP_HOURS} 小时内有相似话题，跳过
-3. 添加话题到对应优先级：
-   - high: 用户当前活动
-   - medium: 问候
-   - low: 随意聊天
+4. 如果没有重复，用 Edit 工具添加到对应优先级：
+   - 高优先级：用户当前活动/计划
+   - 中优先级：问候/关心
+   - 低优先级：随意聊天
 
 格式: - [ ] 话题 @{now_str}
-最多 1-2 个。无合适话题则结束。"""
+
+最多 1-2 个话题。如果没有合适话题，什么都不做。"""
 
                 env = {
                     "PATH": os.environ.get("PATH", ""),

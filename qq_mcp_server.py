@@ -17,10 +17,11 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
 
-# 导入时间解析器
+# 导入时间解析器和网易云 API
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from time_parser import parse_time_expression, format_time_remaining
+from netease_api import search_song, get_lyric, get_song_url
 
 # 创建 MCP 服务器
 app = Server("qq-bot-tools")
@@ -428,6 +429,72 @@ async def list_tools() -> list[Tool]:
                 "required": ["task_id"]
             }
         ),
+        Tool(
+            name="netease_search_song",
+            description="""搜索网易云音乐歌曲。
+
+使用场景：
+- 用户想找某首歌
+- 用户说"帮我搜一下xxx歌"
+- 用户问某首歌的信息
+
+返回：歌曲列表，包含歌名、歌手、专辑、链接""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "keyword": {
+                        "type": "string",
+                        "description": "搜索关键词（歌名、歌手等）"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "返回数量，默认5",
+                        "default": 5
+                    }
+                },
+                "required": ["keyword"]
+            }
+        ),
+        Tool(
+            name="netease_get_lyric",
+            description="""获取网易云音乐歌曲的歌词。
+
+使用场景：
+- 用户想知道某首歌的歌词
+- 用户说"这首歌的歌词是什么"
+
+需要先通过 netease_search_song 获取歌曲 ID""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "song_id": {
+                        "type": "integer",
+                        "description": "歌曲 ID（从搜索结果获取）"
+                    }
+                },
+                "required": ["song_id"]
+            }
+        ),
+        Tool(
+            name="netease_get_song_url",
+            description="""获取网易云音乐歌曲的播放链接。
+
+使用场景：
+- 用户想要某首歌的链接
+- 用户说"给我这首歌的链接"
+
+需要先通过 netease_search_song 获取歌曲 ID""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "song_id": {
+                        "type": "integer",
+                        "description": "歌曲 ID（从搜索结果获取）"
+                    }
+                },
+                "required": ["song_id"]
+            }
+        ),
     ]
 
 
@@ -616,6 +683,77 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             return [TextContent(type="text", text=f"✅ 任务 {task_id} 已取消")]
         else:
             return [TextContent(type="text", text=f"❌ 取消失败：任务不存在、已执行或无权限\n\n使用 qq_list_scheduled_tasks 查看你的任务列表")]
+
+    elif name == "netease_search_song":
+        keyword = arguments.get("keyword", "")
+        limit = arguments.get("limit", 5)
+
+        if not keyword:
+            return [TextContent(type="text", text="❌ 请提供搜索关键词")]
+
+        try:
+            songs = await search_song(keyword, limit)
+
+            if not songs:
+                return [TextContent(type="text", text=f"未找到与「{keyword}」相关的歌曲")]
+
+            lines = [f"🎵 搜索「{keyword}」的结果:\n"]
+            for i, song in enumerate(songs, 1):
+                lines.append(f"{i}. {song['name']}")
+                lines.append(f"   歌手: {song['artists']}")
+                if song.get('album'):
+                    lines.append(f"   专辑: {song['album']}")
+                lines.append(f"   链接: {song['url']}")
+                lines.append(f"   ID: {song['id']}")
+                lines.append("")
+
+            return [TextContent(type="text", text="\n".join(lines))]
+        except Exception as e:
+            return [TextContent(type="text", text=f"❌ 搜索失败: {str(e)}")]
+
+    elif name == "netease_get_lyric":
+        song_id = arguments.get("song_id")
+
+        if not song_id:
+            return [TextContent(type="text", text="❌ 请提供歌曲 ID")]
+
+        try:
+            lyric = await get_lyric(song_id)
+
+            if not lyric:
+                return [TextContent(type="text", text="该歌曲暂无歌词或为纯音乐")]
+
+            # 清理时间标签
+            import re
+            clean_lyric = re.sub(r'\[[\d:.]+\]', '', lyric)
+            clean_lyric = clean_lyric.strip()
+
+            # 截取前 500 字符避免消息太长
+            if len(clean_lyric) > 500:
+                clean_lyric = clean_lyric[:500] + "\n...（歌词过长，已截断）"
+
+            return [TextContent(type="text", text=f"📜 歌词:\n\n{clean_lyric}")]
+        except Exception as e:
+            return [TextContent(type="text", text=f"❌ 获取歌词失败: {str(e)}")]
+
+    elif name == "netease_get_song_url":
+        song_id = arguments.get("song_id")
+
+        if not song_id:
+            return [TextContent(type="text", text="❌ 请提供歌曲 ID")]
+
+        try:
+            url = await get_song_url(song_id)
+
+            if not url:
+                return [TextContent(type="text", text="该歌曲暂无播放链接，可能没有版权")]
+
+            # 同时返回网易云页面链接
+            page_url = f"https://music.163.com/#/song?id={song_id}"
+
+            return [TextContent(type="text", text=f"🎵 歌曲链接:\n\n播放地址: {url}\n\n页面地址: {page_url}")]
+        except Exception as e:
+            return [TextContent(type="text", text=f"❌ 获取链接失败: {str(e)}")]
 
     else:
         return [TextContent(type="text", text=f"未知工具: {name}")]

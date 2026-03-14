@@ -87,6 +87,20 @@ class ClaudeCodeWrapper:
                 logger.warning(f"读取 TRIGGERS.md 失败: {e}")
         return None
 
+    def _read_style_guide(self, working_dir: str) -> Optional[str]:
+        """读取用户的风格指南 STYLE_GUIDE.md"""
+        style_path = os.path.join(working_dir, "STYLE_GUIDE.md")
+        if os.path.exists(style_path):
+            try:
+                with open(style_path, "r", encoding="utf-8") as f:
+                    content = f.read().strip()
+                if content:
+                    logger.debug(f"读取到 STYLE_GUIDE.md: {len(content)} 字符")
+                    return content
+            except Exception as e:
+                logger.warning(f"读取 STYLE_GUIDE.md 失败: {e}")
+        return None
+
     async def execute(
         self,
         message: str,
@@ -128,10 +142,14 @@ class ClaudeCodeWrapper:
         if memory_content:
             system_prefix += f"\n\n## ========== 关于他的长期记忆 (MEMORY.md) ==========\n\n这是你记住的关于他的事情，每次对话都会记得：\n\n{memory_content}\n"
 
-        # 读取用户的话题触发器 TRIGGERS.md
-        triggers_content = self._read_triggers_md(session.working_dir)
-        if triggers_content:
-            system_prefix += f"\n\n## ========== 待触发话题 (TRIGGERS.md) ==========\n\n这些是你可能主动发起聊天的话题（仅供参考）：\n\n{triggers_content}\n"
+        # TRIGGERS.md 不再注入到系统提示中，改用 sub-agent 并发更新
+        # 这样可以节省大量上下文空间
+        # 话题发现逻辑由 simple_bot.py 中的 _update_triggers_with_subagent 处理
+
+        # 读取用户的风格指南 STYLE_GUIDE.md
+        style_content = self._read_style_guide(session.working_dir)
+        if style_content:
+            system_prefix += f"\n\n## ========== 回复风格指南 (STYLE_GUIDE.md) ==========\n\n{style_content}\n"
 
         # 注入当前北京时间
         from datetime import datetime, timezone, timedelta
