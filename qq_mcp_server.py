@@ -312,6 +312,41 @@ def send_email_smtp(user_id: str, to: str, subject: str, body: str) -> dict:
         return {"status": "failed", "error": f"发送失败: {str(e)}"}
 
 
+def generate_qrcode(content: str, workspace: str) -> dict:
+    """生成二维码图片"""
+    import qrcode
+    from datetime import datetime
+    import uuid
+
+    try:
+        # 创建二维码
+        qr = qrcode.QRCode(
+            version=1,
+            error_correction=qrcode.constants.ERROR_CORRECT_L,
+            box_size=10,
+            border=4,
+        )
+        qr.add_data(content)
+        qr.make(fit=True)
+
+        img = qr.make_image(fill_color="black", back_color="white")
+
+        # 保存图片
+        images_dir = os.path.join(workspace, "qrcodes")
+        os.makedirs(images_dir, exist_ok=True)
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"qrcode_{timestamp}_{uuid.uuid4().hex[:6]}.png"
+        save_path = os.path.join(images_dir, filename)
+
+        img.save(save_path)
+
+        return {"status": "ok", "path": save_path, "filename": filename}
+
+    except Exception as e:
+        return {"status": "failed", "error": f"生成失败: {str(e)}"}
+
+
 # 定义 MCP 工具
 @app.list_tools()
 async def list_tools() -> list[Tool]:
@@ -652,6 +687,32 @@ async def list_tools() -> list[Tool]:
                     }
                 },
                 "required": ["to", "subject", "body"]
+            }
+        ),
+        Tool(
+            name="qq_generate_qrcode",
+            description="""生成二维码图片并发送到 QQ。
+
+使用场景：
+- 用户说"把这个网址转成二维码"
+- 用户说"生成一个二维码"
+- 用户说"帮我做个二维码"
+
+参数：
+- content: 要编码的内容（网址、文字等）
+
+示例：
+- qq_generate_qrcode(content="https://example.com")
+- qq_generate_qrcode(content="这是一段文字")""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "content": {
+                        "type": "string",
+                        "description": "要编码成二维码的内容（网址、文字等）"
+                    }
+                },
+                "required": ["content"]
             }
         ),
     ]
@@ -1066,6 +1127,27 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             return [TextContent(type="text", text=f"✅ 邮件已发送\n\n收件人: {to_email}\n主题: {subject}")]
         else:
             return [TextContent(type="text", text=f"❌ {result.get('error', '发送失败')}")]
+
+    elif name == "qq_generate_qrcode":
+        content = arguments.get("content", "")
+
+        if not content:
+            return [TextContent(type="text", text="❌ 请提供要编码的内容")]
+
+        # 生成二维码
+        result = generate_qrcode(content, workspace)
+
+        if result.get("status") != "ok":
+            return [TextContent(type="text", text=f"❌ {result.get('error', '生成失败')}")]
+
+        # 发送二维码图片
+        qr_path = result["path"]
+        send_result = await send_qq_image(user_id, qr_path, is_group)
+
+        if send_result.get("status") == "ok" or send_result.get("retcode") == 0:
+            return [TextContent(type="text", text=f"✅ 二维码已生成\n\n内容: {content[:50]}{'...' if len(content) > 50 else ''}")]
+        else:
+            return [TextContent(type="text", text=f"❌ 发送失败: {send_result.get('error', send_result)}")]
 
     else:
         return [TextContent(type="text", text=f"未知工具: {name}")]
