@@ -17,6 +17,7 @@ class TopicItem:
     content: str
     done: bool = False
     created_at: datetime = field(default_factory=datetime.now)
+    expire_date: Optional[datetime] = None  # 过期日期（可选）
 
 
 @dataclass
@@ -60,11 +61,20 @@ class TriggerManager:
             priority = priority_map.get(priority_cn, 'medium')
             topic_lines = match.group(2)
             for line in topic_lines.strip().split('\n'):
-                # 解析格式: - [ ] 话题内容 @时间戳（可能有多个时间戳，只取最后一个）
-                # 先提取所有时间戳
+                # 解析格式: - [ ] 话题内容 @过期:YYYY-MM-DD @时间戳
+                # 提取过期时间
+                expire_match = re.search(r'@过期:(\d{4}-\d{2}-\d{2})', line)
+                expire_date = None
+                if expire_match:
+                    try:
+                        expire_date = datetime.strptime(expire_match.group(1), '%Y-%m-%d')
+                    except ValueError:
+                        pass
+                # 提取创建时间戳
                 all_timestamps = re.findall(r'@(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)', line)
-                # 移除所有时间戳得到纯内容
+                # 移除所有标记得到纯内容
                 topic_content = re.sub(r'\s*@\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?', '', line).strip()
+                topic_content = re.sub(r'\s*@过期:\d{4}-\d{2}-\d{2}', '', topic_content).strip()
                 # 提取状态
                 item_match = re.match(r'-\s*\[([ x])\]\s*(.+)$', topic_content)
                 if item_match:
@@ -85,7 +95,8 @@ class TriggerManager:
                             priority=priority,
                             content=topic_content,
                             done=done,
-                            created_at=created_at
+                            created_at=created_at,
+                            expire_date=expire_date
                         ))
         # 解析元数据
         last_time_match = re.search(r'last_trigger_time:\s*(.+)', content)
@@ -201,13 +212,18 @@ class TriggerManager:
         triggers = self.read_triggers()
         cutoff = datetime.now() - timedelta(days=max_days)
         recent_cutoff = datetime.now() - timedelta(hours=protect_recent_hours)
+        today = datetime.now().date()
         original_count = len(triggers.topics)
         new_topics = []
         for t in triggers.topics:
             is_recent = t.created_at > recent_cutoff
-            is_expired = t.created_at <= cutoff
-            # 保留条件：最近创建的 或 (未完成且未过期)
-            if is_recent or (not t.done and not is_expired):
+            is_expired_by_time = t.created_at <= cutoff
+            # 检查是否过了过期日期
+            is_past_expire_date = False
+            if t.expire_date:
+                is_past_expire_date = t.expire_date.date() < today
+            # 保留条件：最近创建的 且 未过过期日期 且 (未完成或未过期)
+            if is_recent and not is_past_expire_date and (not t.done or not is_expired_by_time):
                 new_topics.append(t)
         triggers.topics = new_topics
         if len(triggers.topics) < original_count:
@@ -270,7 +286,8 @@ class TriggerManager:
                 for t in priority_topics:
                     status = 'x' if t.done else ' '
                     timestamp = t.created_at.strftime('@%Y-%m-%dT%H:%M:%S')
-                    lines.append(f"- [{status}] {t.content} {timestamp}")
+                    expire_str = f"@过期:{t.expire_date.strftime('%Y-%m-%d')} " if t.expire_date else ""
+                    lines.append(f"- [{status}] {t.content} {expire_str}{timestamp}")
             else:
                 lines.append("*暂无话题*")
             lines.append("")

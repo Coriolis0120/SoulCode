@@ -30,6 +30,7 @@ from config import (
     EMOJI_MAPPING,
     TOPIC_TRIGGER_ENABLED,
     LOG_USER_ID,
+    TYPING_STATUS_ENABLED,
 )
 import random
 from session_manager import SessionManager
@@ -641,6 +642,39 @@ class SimpleClaudeBot:
             print(f"❌ 获取引用消息内容出错: {e}")
             return ""
 
+    async def send_input_status(self, user_id: str, is_group: bool = False, event_type: int = 1):
+        """设置输入状态（正在输入中/停止输入）
+
+        Args:
+            user_id: 对方的 QQ 号
+            is_group: 是否为群消息
+            event_type: 1=正在输入, 0=取消输入
+        """
+        if not TYPING_STATUS_ENABLED:
+            return {"status": "ok", "message": "输入状态功能已关闭"}
+
+        # 构造参数：私聊用 user_id，群聊用 group_id
+        params = {
+            "user_id": 0 if is_group else int(user_id),
+            "event_type": event_type
+        }
+        if is_group:
+            params["group_id"] = int(user_id)
+
+        return await self.send_api("set_input_status", params, timeout=10.0)
+
+    async def keep_typing_status(self, user_id: str, is_group: bool = False, stop_event: asyncio.Event = None):
+        """持续发送输入状态，直到 stop_event 被设置
+
+        QQ 客户端的"正在输入中"提示只显示几秒，需要定期刷新
+        """
+        if not TYPING_STATUS_ENABLED:
+            return
+
+        while stop_event is None or not stop_event.is_set():
+            await self.send_input_status(user_id, is_group=is_group, event_type=1)
+            await asyncio.sleep(3)  # 每3秒刷新一次
+
     async def send_private_msg(self, user_id: str, message: str, split_by_empty_line: bool = False, per_message_delays: list = None):
         """发送私聊消息"""
         import uuid
@@ -993,6 +1027,7 @@ class SimpleClaudeBot:
         """处理消息"""
         message_type = event.get("message_type")
         user_id = str(event.get("user_id"))
+        group_id = str(event.get("group_id", ""))  # 群号（群聊时使用）
         message = event.get("raw_message", "")
 
         # 提取消息内容（文本、图片、文件、引用）
@@ -1129,6 +1164,14 @@ class SimpleClaudeBot:
         # 获取会话
         session = self.session_manager.get_or_create(user_id)
         print(f"🔧 会话: {session.session_id[:8]}...")
+
+        # 显示"正在输入中"状态（持续刷新）
+        is_group_msg = message_type == "group"
+        target_id = group_id if is_group_msg else user_id
+        typing_stop_event = asyncio.Event()
+        typing_task = asyncio.create_task(
+            self.keep_typing_status(target_id, is_group=is_group_msg, stop_event=typing_stop_event)
+        )
 
         # 获取用户锁，防止定时任务和对话冲突
         user_lock = self.get_user_lock(user_id)
@@ -1297,6 +1340,17 @@ class SimpleClaudeBot:
                     await self.send_private_msg(user_id, error_msg)
                 elif message_type == "group":
                     await self.send_group_msg(event.get("group_id"), error_msg)
+            finally:
+                # 停止输入状态刷新任务
+                typing_stop_event.set()
+                typing_task.cancel()
+                try:
+                    await typing_task
+                except asyncio.CancelledError:
+                    pass
+                # 确保取消输入状态（无论成功还是失败）
+                target_id_for_status = group_id if is_group else user_id
+                await self.send_input_status(target_id_for_status, is_group=is_group, event_type=0)
 
     async def _update_memory_with_subagent(self, working_dir: str, user_msg: str, ai_response: str):
         """
@@ -1389,7 +1443,14 @@ AI 回复：{ai_response}
 
                 now_str = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
 
+                # 获取当前日期用于计算过期时间
+                today = datetime.now().strftime('%Y-%m-%d')
+                tomorrow = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')
+                week_later = (datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d')
+
                 subagent_prompt = f"""分析对话并更新 TRIGGERS.md。
+
+当前日期: {today}
 
 对话:
 用户: {user_msg}
@@ -1397,25 +1458,29 @@ AI: {ai_response}
 
 任务:
 1. 先用 Read 工具读取 TRIGGERS.md（如果存在）
-2. 清理已完成话题：如果 [x] 标记的已完成话题超过 10 条，用 Edit 删除老的，只保留最近的 10 条
-3. 提取可用话题（用户兴趣、可关心的事）
-4. 检查重复：
-   - 读取 TRIGGERS.md 中的话题和时间戳
-   - 如果 {TOPIC_DEDUP_HOURS} 小时内有相似话题，跳过
-5. 如果没有重复，用 Edit 工具添加到对应优先级：
-   - 高优先级：用户当前活动/计划
-   - 中优先级：问候/关心
-   - 低优先级：随意聊天
 
-格式: - [ ] 话题 @{now_str} #类型
+2. 清理话题：
+   - 删除过期的：话题带 @过期:YYYY-MM-DD 且日期已过的
+   - 删除重复的：相似话题只保留一个（如"他明天练腿"和"他练腿练得怎么样"保留一个）
+   - 清理已完成：[x] 标记的超过 10 条只保留最近的
 
-可选类型：
-- #计划 - 用户提到要做的事
-- #兴趣 - 用户的爱好相关
-- #关心 - 可以主动问候的事
-- #回忆 - 之前一起做的事可以跟进
+3. ⚠️ 判断是否需要添加话题：
+   - 用户说"提醒我xxx"、"一会儿提醒我" → 不加！这是定时提醒，已经用 qq_schedule_message 处理了
+   - 用户提到计划（没说提醒）→ 可以加
+   - 用户提到兴趣爱好 → 可以加
 
-最多 1-2 个话题。如果没有合适话题，只做清理即可。"""
+4. 如果要添加，用 Edit 工具：
+   - "明天xxx" → 带过期时间 @过期:{tomorrow}
+   - "下周xxx" → 带过期时间 @过期:{week_later}
+   - 长期兴趣 → 标注（长期话题），不需要过期时间
+
+格式:
+- [ ] 他明天练腿日 @过期:{tomorrow} #计划
+- [ ] 他最近在健身（长期话题） #兴趣
+
+可选类型：#计划 #兴趣 #关心 #回忆
+
+最多添加 1-2 个话题。如果没有合适话题或用户说的是"提醒我"，只做清理即可。"""
 
                 env = {
                     "PATH": os.environ.get("PATH", ""),
@@ -1469,6 +1534,7 @@ AI: {ai_response}
 /soul - 查看/管理你的人格设定
 /config - 查看功能开关状态
 /config <功能> on/off - 开启/关闭功能
+/typing - 测试「正在输入中」提示
 
 直接发送消息即可与 Claude 对话。
 Claude 可以帮你编写代码、处理文件、回答问题。
@@ -1483,6 +1549,16 @@ Claude 可以帮你编写代码、处理文件、回答问题。
 消息数: {session.message_count}
 工作目录: {session.working_dir}"""
             return "暂无活跃会话"
+
+        elif cmd == "/typing":
+            # 测试输入状态 API
+            result = await self.send_input_status(user_id, is_group=False, event_type=1)
+            if result.get("status") == "ok":
+                # 3秒后自动取消
+                await asyncio.sleep(3)
+                await self.send_input_status(user_id, is_group=False, event_type=0)
+                return "✅ 输入状态测试成功！你应该看到「正在输入中」提示持续了3秒"
+            return f"❌ 测试失败: {result}"
 
         elif cmd == "/soul":
             # 查看用户的 SOUL.md
