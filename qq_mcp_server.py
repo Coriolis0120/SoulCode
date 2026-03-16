@@ -22,6 +22,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from time_parser import parse_time_expression, format_time_remaining
 from netease_api import search_song, get_lyric, get_song_url
+from schedule_manager import ScheduleManager
 
 # 创建 MCP 服务器
 app = Server("qq-bot-tools")
@@ -647,6 +648,23 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             working_dir=workspace,
             claude_session_id=claude_session_id
         )
+
+        # 自动更新 SCHEDULE.md（联动日程管理）
+        try:
+            if workspace:
+                schedule_manager = ScheduleManager(workspace)
+                # 提取时间字符串
+                trigger_dt = datetime.fromtimestamp(trigger_time)
+                time_str = trigger_dt.strftime("%H:%M")
+                # 清理 prompt 中的提醒前缀
+                clean_prompt = prompt
+                for prefix in ["提醒：", "提醒:", "提醒我", "提醒", "他刚才说", "问问"]:
+                    if clean_prompt.startswith(prefix):
+                        clean_prompt = clean_prompt[len(prefix):].strip()
+                # 添加到今日日程
+                schedule_manager.add_today_item(clean_prompt[:50], time_str)
+        except Exception as e:
+            print(f"⚠️ 自动更新 SCHEDULE.md 失败: {e}")
 
         # 格式化返回信息
         trigger_str = datetime.fromtimestamp(trigger_time).strftime("%Y-%m-%d %H:%M")
