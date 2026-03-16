@@ -356,6 +356,17 @@ class TaskScheduler:
                         self._save_tasks()
                         return
 
+                    # 检查用户当前是否在忙（上课/开会等）
+                    from schedule_manager import ScheduleManager
+                    schedule_manager = ScheduleManager(task.working_dir)
+                    current_activity = schedule_manager.get_current_activity()
+                    if current_activity:
+                        logger.info(f"任务 {task.task_id} 用户正在 {current_activity}，延迟 30 分钟")
+                        # 延迟 30 分钟后重试
+                        task.trigger_time = time.time() + 30 * 60
+                        self._save_tasks()
+                        return
+
                 # 处理 prompt：检测主动聊天任务
                 actual_prompt = task.prompt
                 is_proactive_chat = False
@@ -363,8 +374,14 @@ class TaskScheduler:
                     is_proactive_chat = True
                     # 提取话题内容
                     topic_content = task.prompt.replace("[主动聊天]", "").strip()
-                    # 转换为主动聊天的 prompt
+                    # 转换为主动聊天的 prompt（要求先检查 SCHEDULE.md）
                     actual_prompt = f"""[主动聊天任务]
+
+先用 Read 工具读取 SCHEDULE.md，检查：
+1. 用户现在是否在上课/开会（如果是，输出 [NO_REPLY]）
+2. 话题是否过时（比如问"上课怎么样"但课已经结束了 → 输出 [NO_REPLY]）
+
+如果以上检查都通过，再主动发消息。
 
 关于他的记录：{topic_content}
 
