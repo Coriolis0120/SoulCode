@@ -87,6 +87,20 @@ class ClaudeCodeWrapper:
                 logger.warning(f"读取 TRIGGERS.md 失败: {e}")
         return None
 
+    def _read_schedule_md(self, working_dir: str) -> Optional[str]:
+        """读取用户的日程安排 SCHEDULE.md"""
+        schedule_path = os.path.join(working_dir, "SCHEDULE.md")
+        if os.path.exists(schedule_path):
+            try:
+                with open(schedule_path, "r", encoding="utf-8") as f:
+                    content = f.read().strip()
+                if content:
+                    logger.debug(f"读取到 SCHEDULE.md: {len(content)} 字符")
+                    return content
+            except Exception as e:
+                logger.warning(f"读取 SCHEDULE.md 失败: {e}")
+        return None
+
     def _read_style_guide(self, working_dir: str) -> Optional[str]:
         """读取用户的风格指南 STYLE_GUIDE.md"""
         style_path = os.path.join(working_dir, "STYLE_GUIDE.md")
@@ -141,6 +155,11 @@ class ClaudeCodeWrapper:
         memory_content = self._read_memory_md(session.working_dir)
         if memory_content:
             system_prefix += f"\n\n## ========== 关于他的长期记忆 (MEMORY.md) ==========\n\n这是你记住的关于他的事情，每次对话都会记得：\n\n{memory_content}\n"
+
+        # 读取用户的日程安排 SCHEDULE.md
+        schedule_content = self._read_schedule_md(session.working_dir)
+        if schedule_content:
+            system_prefix += f"\n\n## ========== 他的日程安排 (SCHEDULE.md) ==========\n\n这是他今天的日程，发起主动聊天前要先看看他现在在干嘛：\n\n{schedule_content}\n"
 
         # TRIGGERS.md 不再注入到系统提示中，改用 sub-agent 并发更新
         # 这样可以节省大量上下文空间

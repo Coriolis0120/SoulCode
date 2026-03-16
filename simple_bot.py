@@ -114,6 +114,7 @@ class SimpleClaudeBot:
         self._memory_update_lock = asyncio.Lock()
         # 触发器更新锁：防止并发更新 TRIGGERS.md
         self._trigger_update_lock = asyncio.Lock()
+        self._schedule_update_lock = asyncio.Lock()
 
     def get_user_lock(self, user_id: str) -> asyncio.Lock:
         """获取用户的异步锁"""
@@ -1333,6 +1334,13 @@ class SimpleClaudeBot:
                     clean_text
                 ))
 
+                # 后台启动 sub-agent 更新日程
+                asyncio.create_task(self._update_schedule_with_subagent(
+                    session.working_dir,
+                    message,
+                    clean_text
+                ))
+
             except Exception as e:
                 print(f"❌ 处理错误: {e}")
                 error_msg = f"❌ 处理错误: {str(e)}"
@@ -1515,6 +1523,87 @@ AI: {ai_response}
 
             except Exception as e:
                 print(f"❌ 触发器更新失败: {e}")
+
+    async def _update_schedule_with_subagent(self, working_dir: str, user_msg: str, ai_response: str):
+        """
+        使用 sub-agent 更新 SCHEDULE.md
+
+        sub-agent 会自己读取 SCHEDULE.md 进行去重检查，        """
+        async with self._schedule_update_lock:
+            try:
+                now_str = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+                today = datetime.now().strftime('%Y-%m-%d')
+                weekday_names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+                weekday = weekday_names[datetime.now().weekday()]
+
+                subagent_prompt = f"""分析对话并更新 SCHEDULE.md。
+
+当前日期: {today} ({weekday})
+当前时间: {datetime.now().strftime('%H:%M')}
+
+对话:
+用户: {user_msg}
+AI: {ai_response}
+
+任务:
+1. 先用 Read 工具读取 SCHEDULE.md（如果存在）
+
+2. ⚠️ 判断是否需要更新日程：
+   - 用户说"今天下午有课"、"明天要开会" → 更新 SCHEDULE.md
+   - 用户说"记得充值"、"待会儿要做xxx" → 添加到待办事项
+   - 用户说"提醒我xxx" → 不加 SCHEDULE.md！这是定时提醒，用 qq_schedule_message 处理
+
+3. 如果要更新，用 Edit 工具：
+   - 今日日程添加到"## 今日日程"部分
+   - 待办事项添加到"## 待办事项"部分
+   - 格式: - [ ] 15:10 计算机组织与体系结构
+   - 格式: - [ ] 充值澡卡
+
+4. 清理：
+   - 删除已过期的日程
+   - 删除重复的日程
+   - 如果已完成事项（用户说"做完了"），标记为 [x]
+
+注意：
+- 日程要带时间（如果有）
+- 不要把定时提醒加到这里
+- 最多添加 1-2 条日程
+
+如果没有需要更新的，什么都不做即可。"""
+
+                env = {
+                    "PATH": os.environ.get("PATH", ""),
+                    "HOME": os.environ.get("HOME", "/root"),
+                    "USER": os.environ.get("USER", "root"),
+                    "PWD": working_dir,
+                    "TERM": "xterm",
+                    "LANG": "en_US.UTF-8",
+                }
+
+                cmd = ["claude", "-p", subagent_prompt, "--output-format", "stream-json", "--verbose", "--allowedTools", "Read,Edit"]
+
+                print(f"📅 启动日程更新...")
+
+                process = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                    cwd=working_dir
+                )
+
+                try:
+                    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=30)
+                    if process.returncode == 0:
+                        print(f"✅ 日程更新完成")
+                    else:
+                        print(f"⚠️ 日程更新返回码: {process.returncode}")
+                except asyncio.TimeoutError:
+                    process.kill()
+                    print(f"⚠️ 日程更新超时")
+
+            except Exception as e:
+                print(f"❌ 日程更新失败: {e}")
 
     async def handle_command(self, command: str, user_id: str) -> Optional[str]:
         """处理命令"""
