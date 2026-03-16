@@ -100,6 +100,10 @@ EMAIL_CONFIGS = _SECRETS.get("email_configs", {})
 # 从 secrets.json 读取
 NETEASE_MUSIC_U = _SECRETS.get("netease_music_u", "")
 
+# ========== 百度 OCR 配置 ==========
+# 从 secrets.json 读取
+BAIDU_OCR_CONFIG = _SECRETS.get("baidu_ocr", {})
+
 # ========== 功能开关配置 ==========
 # 所有功能都可以独立开关，方便调试和个性化配置
 

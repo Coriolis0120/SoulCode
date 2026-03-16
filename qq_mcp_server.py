@@ -25,7 +25,79 @@ from netease_api import search_song, get_lyric, get_song_url
 from schedule_manager import ScheduleManager
 from user_config import UserConfigManager
 from config_schema import CONFIG_SCHEMA, ALIAS_MAP, DISPLAY_NAMES, validate_value
-from config import EMAIL_CONFIGS
+from config import EMAIL_CONFIGS, BAIDU_OCR_CONFIG
+
+
+def get_baidu_ocr_token() -> str:
+    """获取百度 OCR Access Token"""
+    import requests
+
+    if not BAIDU_OCR_CONFIG:
+        return ""
+
+    api_key = BAIDU_OCR_CONFIG.get("api_key", "")
+    secret_key = BAIDU_OCR_CONFIG.get("secret_key", "")
+
+    if not api_key or not secret_key:
+        return ""
+
+    try:
+        url = "https://aip.baidubce.com/oauth/2.0/token"
+        params = {
+            "grant_type": "client_credentials",
+            "client_id": api_key,
+            "client_secret": secret_key
+        }
+        response = requests.post(url, params=params)
+        result = response.json()
+        return result.get("access_token", "")
+    except Exception as e:
+        print(f"获取百度 OCR Token 失败: {e}")
+        return ""
+
+
+def ocr_image(image_path: str) -> dict:
+    """使用百度 OCR 识别图片中的文字"""
+    import base64
+    import requests
+
+    if not BAIDU_OCR_CONFIG:
+        return {"status": "failed", "error": "未配置百度 OCR。请在 secrets.json 中添加 baidu_ocr 配置"}
+
+    # 检查文件是否存在
+    if not os.path.exists(image_path):
+        return {"status": "failed", "error": f"图片不存在: {image_path}"}
+
+    try:
+        # 读取图片并编码为 base64
+        with open(image_path, "rb") as f:
+            image_data = f.read()
+        image_base64 = base64.b64encode(image_data).decode("utf-8")
+
+        # 获取 access token
+        access_token = get_baidu_ocr_token()
+        if not access_token:
+            return {"status": "failed", "error": "获取百度 OCR Token 失败"}
+
+        # 调用通用文字识别 API
+        url = f"https://aip.baidubce.com/rest/2.0/ocr/v1/general_basic?access_token={access_token}"
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        data = {"image": image_base64}
+
+        response = requests.post(url, headers=headers, data=data)
+        result = response.json()
+
+        if "error_code" in result:
+            return {"status": "failed", "error": f"OCR 错误: {result.get('error_msg', '未知错误')}"}
+
+        # 提取文字
+        words_result = result.get("words_result", [])
+        text = "\n".join([item.get("words", "") for item in words_result])
+
+        return {"status": "ok", "text": text, "words_count": len(words_result)}
+
+    except Exception as e:
+        return {"status": "failed", "error": f"OCR 识别失败: {str(e)}"}, BAIDU_OCR_CONFIG
 
 # 创建 MCP 服务器
 app = Server("qq-bot-tools")
@@ -715,6 +787,31 @@ async def list_tools() -> list[Tool]:
                 "required": ["content"]
             }
         ),
+        Tool(
+            name="qq_ocr_image",
+            description="""识别图片中的文字（OCR）。
+
+使用场景：
+- 用户发送图片后说"识别这张图里的文字"
+- 用户说"帮我读一下这个截图"
+- 用户说"这个图片里写了什么"
+- 用户要求提取图片中的文字内容
+
+参数：
+- image_path: 图片路径（用户发送的图片会自动下载到 received_images/ 目录）
+
+注意：需要先配置百度 OCR API Key 才能使用。""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "image_path": {
+                        "type": "string",
+                        "description": "要识别的图片路径"
+                    }
+                },
+                "required": ["image_path"]
+            }
+        ),
     ]
 
 
@@ -1148,6 +1245,30 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             return [TextContent(type="text", text=f"✅ 二维码已生成\n\n内容: {content[:50]}{'...' if len(content) > 50 else ''}")]
         else:
             return [TextContent(type="text", text=f"❌ 发送失败: {send_result.get('error', send_result)}")]
+
+    elif name == "qq_ocr_image":
+        image_path = arguments.get("image_path", "")
+
+        if not image_path:
+            return [TextContent(type="text", text="❌ 请提供图片路径")]
+
+        # 处理相对路径
+        if not os.path.isabs(image_path):
+            image_path = os.path.join(workspace, image_path)
+
+        # 检查文件是否存在
+        if not os.path.exists(image_path):
+            return [TextContent(type="text", text=f"❌ 图片不存在: {image_path}")]
+
+        # 调用 OCR 识别
+        result = ocr_image(image_path)
+
+        if result.get("status") == "ok":
+            text = result.get("text", "")
+            words_count = result.get("words_count", 0)
+            return [TextContent(type="text", text=f"✅ OCR 识别完成\n\n识别到 {words_count} 行文字：\n\n{text}")]
+        else:
+            return [TextContent(type="text", text=f"❌ {result.get('error', '识别失败')}")]
 
     else:
         return [TextContent(type="text", text=f"未知工具: {name}")]
