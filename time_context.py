@@ -23,11 +23,28 @@ except ImportError:
 
 
 def is_time_context_enabled() -> bool:
-    """检查时间上下文功能是否启用"""
+    """检查时间上下文功能是否启用（全局默认）"""
     global TIME_CONTEXT_ENABLED
     if config is not None:
         TIME_CONTEXT_ENABLED = getattr(config, 'TIME_CONTEXT_ENABLED', True)
     return TIME_CONTEXT_ENABLED
+
+
+def is_user_time_context_enabled(user_id: str = None, user_config_manager=None) -> bool:
+    """
+    检查用户级别的时间上下文功能是否启用
+
+    Args:
+        user_id: 用户 ID（可选）
+        user_config_manager: 用户配置管理器（可选）
+
+    Returns:
+        是否启用
+    """
+    if user_id is None or user_config_manager is None:
+        return is_time_context_enabled()
+
+    return user_config_manager.get(user_id, "time_context_enabled", True)
 
 
 @dataclass

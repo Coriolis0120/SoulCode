@@ -29,7 +29,7 @@ from config import (
     EMOJI_TAG_PATTERN_IGNORE_CASE,
     EMOJI_MAPPING,
     TOPIC_TRIGGER_ENABLED,
-    LOG_USER_ID,
+    LOG_FILE,
     TYPING_STATUS_ENABLED,
 )
 import random
@@ -46,6 +46,8 @@ from reply_delay import (
 )
 from time_context import get_time_context, adjust_delay as time_adjust_delay, is_time_context_enabled
 from emotion_state import EmotionStateManager
+from user_config import UserConfigManager
+from config_schema import ALIAS_MAP, DISPLAY_NAMES, ALL_KEYS
 
 
 # ========== 日志输出重定向 ==========
@@ -68,17 +70,14 @@ class TeeOutput:
 
 
 def setup_logging():
-    """设置日志输出到用户目录"""
-    # 使用配置中指定的用户 ID
-    if LOG_USER_ID:
-        primary_user = LOG_USER_ID
-    elif ALLOWED_USERS:
-        primary_user = str(ALLOWED_USERS[0])
-    else:
-        primary_user = "default"
+    """设置日志输出到项目根目录"""
+    # 使用配置中指定的日志文件路径
+    log_file = LOG_FILE
 
-    log_dir = os.path.join(CLAUDE_WORKSPACE, f"user_{primary_user}")
-    log_file = os.path.join(log_dir, "bot.log")
+    # 确保日志目录存在
+    log_dir = os.path.dirname(log_file)
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
 
     # 重定向 stdout 和 stderr
     tee = TeeOutput(log_file)
@@ -115,12 +114,66 @@ class SimpleClaudeBot:
         # 触发器更新锁：防止并发更新 TRIGGERS.md
         self._trigger_update_lock = asyncio.Lock()
         self._schedule_update_lock = asyncio.Lock()
+        # 记录每个用户最近发送的消息（用于去重）
+        self._last_sent_messages: dict = {}  # user_id -> {"text": str, "time": datetime}
+        # 用户配置管理器
+        self.user_config_manager = UserConfigManager(CLAUDE_WORKSPACE)
 
     def get_user_lock(self, user_id: str) -> asyncio.Lock:
         """获取用户的异步锁"""
         if user_id not in self._user_locks:
             self._user_locks[user_id] = asyncio.Lock()
         return self._user_locks[user_id]
+
+    def is_similar_to_last_message(self, user_id: str, new_text: str, threshold: float = 0.6) -> bool:
+        """
+        检查新消息是否和用户最近收到的消息太相似
+        用于防止 context compaction 后重复发送类似消息
+
+        Args:
+            user_id: 用户 ID
+            new_text: 新消息内容
+            threshold: 相似度阈值（0-1），默认 0.6
+
+        Returns:
+            bool: True 表示太相似，应该跳过
+        """
+        if user_id not in self._last_sent_messages:
+            return False
+
+        last_msg = self._last_sent_messages[user_id]
+        last_text = last_msg.get("text", "")
+        last_time = last_msg.get("time")
+
+        # 只检查最近 60 秒内的消息
+        if last_time and (datetime.now() - last_time).total_seconds() > 60:
+            return False
+
+        # 简单的关键词相似度检查
+        new_words = set(new_text.lower().replace("！", "").replace("。", "").replace("～", "").split())
+        last_words = set(last_text.lower().replace("！", "").replace("。", "").replace("～", "").split())
+
+        # 移除常见的无意义词
+        stop_words = {"的", "了", "是", "在", "我", "你", "嗯", "哦", "呀", "哈", "吗", "呢", "吧"}
+        new_words -= stop_words
+        last_words -= stop_words
+
+        if not new_words or not last_words:
+            return False
+
+        # 计算 Jaccard 相似度
+        intersection = new_words & last_words
+        union = new_words | last_words
+        similarity = len(intersection) / len(union) if union else 0
+
+        return similarity >= threshold
+
+    def record_sent_message(self, user_id: str, text: str):
+        """记录发送给用户的消息"""
+        self._last_sent_messages[user_id] = {
+            "text": text,
+            "time": datetime.now()
+        }
 
     def is_allowed(self, user_id: str) -> bool:
         """检查用户是否有权限"""
@@ -1162,6 +1215,21 @@ class SimpleClaudeBot:
                     await self.send_group_msg(event.get("group_id"), response)
             return
 
+        # 检测配置意图（用户说"别主动找我聊天"等）
+        config_intent = self._detect_config_intent(message, user_id)
+        if config_intent:
+            _, _, intent_response = config_intent
+            # 简短回复
+            delay = calculate_initial_delay(len(intent_response))
+            if delay > 1.5:
+                delay = 1.5
+            await asyncio.sleep(delay)
+            if message_type == "private":
+                await self.send_private_msg(user_id, intent_response)
+            elif message_type == "group":
+                await self.send_group_msg(event.get("group_id"), intent_response)
+            return
+
         # 获取会话
         session = self.session_manager.get_or_create(user_id)
         print(f"🔧 会话: {session.session_id[:8]}...")
@@ -1268,6 +1336,11 @@ class SimpleClaudeBot:
                     print(f"🔇 检测到 [NO_REPLY]，跳过发送消息")
                     return
 
+                # 检查是否和最近发送的消息太相似（防止 context compaction 后重复发送）
+                if self.is_similar_to_last_message(user_id, response_text):
+                    print(f"🔄 消息与最近发送的太相似，跳过（可能是 compaction 后的重复回复）")
+                    return
+
                 if not response_text:
                     response_text = "（无响应）"
 
@@ -1307,6 +1380,9 @@ class SimpleClaudeBot:
                     await self.send_group_msg(target_id, clean_text, split_by_empty_line=True, per_message_delays=per_message_delays)
                 else:
                     await self.send_private_msg(target_id, clean_text, split_by_empty_line=True, per_message_delays=per_message_delays)
+
+                # 记录发送的消息（用于去重）
+                self.record_sent_message(user_id, clean_text)
 
                 # 随机发送表情
                 if emoji_tag and emoji_tag not in ("无", "嗯") and self.should_send_emoji():
@@ -1683,13 +1759,73 @@ SOUL.md 是你的专属人格设定文件，可以定义：
 
         elif cmd.startswith("/config"):
             # 处理配置命令
-            return self._handle_config_command(command)
+            return self._handle_config_command(command, user_id)
 
         return None
 
-    def _handle_config_command(self, command: str) -> str:
+    def _detect_config_intent(self, message: str, user_id: str) -> tuple:
         """
-        处理 /config 命令
+        检测用户消息中的配置意图
+
+        Args:
+            message: 用户消息
+            user_id: 用户 ID
+
+        返回: (config_key, new_value, response_message) 或 None
+        """
+        import re
+
+        msg_lower = message.lower()
+
+        # 用户配置键映射（大写配置键 -> 用户配置键）
+        key_mapping = {
+            "TOPIC_TRIGGER_ENABLED": "topic_trigger_enabled",
+            "SCHEDULER_ENABLED": "scheduler_enabled",
+            "TYPING_DELAY_ENABLED": "typing_delay_enabled",
+            "EMOJI_ENABLED": "emoji_enabled",
+        }
+
+        # 意图模式: (正则模式, 配置键, 新值, 功能名)
+        intent_patterns = [
+            # 主动聊天相关
+            (r"不要.*主动.*聊天|别.*主动.*找我|别.*主动.*聊|关闭.*主动|停.*主动", "TOPIC_TRIGGER_ENABLED", False, "主动聊天"),
+            (r"开启.*主动|打开.*主动|允许.*主动|恢复.*主动", "TOPIC_TRIGGER_ENABLED", True, "主动聊天"),
+            # 定时消息相关
+            (r"不要.*定时|别.*定时.*提醒|关闭.*定时|停.*定时|不要.*提醒", "SCHEDULER_ENABLED", False, "定时消息"),
+            (r"开启.*定时|打开.*定时|允许.*定时|恢复.*定时", "SCHEDULER_ENABLED", True, "定时消息"),
+            # 打字延迟相关
+            (r"不要.*打字.*延迟|别.*打字.*延迟|关闭.*打字.*延迟|真实.*打字", "TYPING_DELAY_ENABLED", False, "打字延迟"),
+            (r"开启.*打字.*延迟|打开.*打字.*延迟|模拟.*打字", "TYPING_DELAY_ENABLED", True, "打字延迟"),
+            # 表情相关
+            (r"不要.*发.*表情|别.*发.*表情|关闭.*表情|不要.*表情包", "EMOJI_ENABLED", False, "表情发送"),
+            (r"开启.*表情|打开.*表情|允许.*表情|恢复.*表情", "EMOJI_ENABLED", True, "表情发送"),
+        ]
+
+        for pattern, config_key, new_value, feature_name in intent_patterns:
+            if re.search(pattern, msg_lower):
+                # 使用用户配置获取当前值
+                user_config_key = key_mapping.get(config_key, config_key.lower())
+                current_value = self.user_config_manager.get(user_id, user_config_key, True)
+
+                if current_value == new_value:
+                    # 已经是目标状态
+                    status = "已经是关闭状态" if not new_value else "已经是开启状态"
+                    return (config_key, new_value, f"{feature_name}{status}啦")
+                else:
+                    # 执行用户配置更改
+                    self.user_config_manager.set(user_id, user_config_key, new_value)
+                    status = "已关闭" if not new_value else "已开启"
+                    return (config_key, new_value, f"{feature_name}{status}")
+
+        return None
+
+    def _handle_config_command(self, command: str, user_id: str) -> str:
+        """
+        处理 /config 命令（用户级别）
+
+        Args:
+            command: 命令字符串
+            user_id: 用户 ID
 
         用法:
         /config - 查看所有功能开关状态
@@ -1698,51 +1834,12 @@ SOUL.md 是你的专属人格设定文件，可以定义：
         /config help - 显示帮助
         """
         parts = command.strip().split()
-        import config as bot_config
 
-        # 功能名映射（支持别名）
-        FEATURE_ALIASES = {
-            "typing": "TYPING_DELAY_ENABLED",
-            "delay": "TYPING_DELAY_ENABLED",
-            "打字": "TYPING_DELAY_ENABLED",
-            "time": "TIME_CONTEXT_ENABLED",
-            "时间": "TIME_CONTEXT_ENABLED",
-            "emotion": "EMOTION_STATE_ENABLED",
-            "情绪": "EMOTION_STATE_ENABLED",
-            "emoji": "EMOJI_ENABLED",
-            "表情": "EMOJI_ENABLED",
-            "topic": "TOPIC_TRIGGER_ENABLED",
-            "trigger": "TOPIC_TRIGGER_ENABLED",
-            "主动聊天": "TOPIC_TRIGGER_ENABLED",
-            "refill": "TOPIC_AUTO_REFILL_ENABLED",
-            "补充": "TOPIC_AUTO_REFILL_ENABLED",
-            "scheduler": "SCHEDULER_ENABLED",
-            "定时": "SCHEDULER_ENABLED",
-        }
+        # 从 config_schema 导入映射（不再重复定义）
+        # ALIAS_MAP, DISPLAY_NAMES, ALL_KEYS
 
-        # 功能显示名
-        FEATURE_NAMES = {
-            "TYPING_DELAY_ENABLED": "打字延迟模拟",
-            "TIME_CONTEXT_ENABLED": "时间上下文感知",
-            "EMOTION_STATE_ENABLED": "情绪状态连续性",
-            "EMOJI_ENABLED": "表情发送",
-            "TOPIC_TRIGGER_ENABLED": "主动聊天触发器",
-            "TOPIC_AUTO_REFILL_ENABLED": "话题自动补充",
-            "SCHEDULER_ENABLED": "定时消息调度器",
-        }
-
-        ALL_FEATURES = [
-            "TYPING_DELAY_ENABLED",
-            "TIME_CONTEXT_ENABLED",
-            "EMOTION_STATE_ENABLED",
-            "EMOJI_ENABLED",
-            "TOPIC_TRIGGER_ENABLED",
-            "TOPIC_AUTO_REFILL_ENABLED",
-            "SCHEDULER_ENABLED",
-        ]
-
-        # /config 或 /config help
-        if len(parts) == 1 or (len(parts) == 2 and parts[1].lower() == "help"):
+        # /config help - 显示帮助
+        if len(parts) == 2 and parts[1].lower() == "help":
             return """⚙️ 配置命令帮助
 
 用法:
@@ -1768,17 +1865,17 @@ SOUL.md 是你的专属人格设定文件，可以定义：
             feature_name = parts[1].lower()
 
             # 查找配置项
-            config_key = FEATURE_ALIASES.get(feature_name)
+            config_key = ALIAS_MAP.get(feature_name)
             if not config_key:
                 return f"⚠️ 未知功能: {feature_name}\n\n可用功能: typing, time, emotion, emoji, topic, refill, scheduler"
 
-            # 获取当前状态
-            current_value = getattr(bot_config, config_key, True)
+            # 获取当前状态（用户配置）
+            current_value = self.user_config_manager.get(user_id, config_key, True)
 
             if len(parts) == 2:
                 # 只查看状态
                 status = "✅ 开启" if current_value else "❌ 关闭"
-                return f"⚙️ {FEATURE_NAMES.get(config_key, config_key)}\n\n状态: {status}"
+                return f"⚙️ {DISPLAY_NAMES.get(config_key, config_key)}\n\n状态: {status}"
 
             elif len(parts) == 3:
                 # 修改状态
@@ -1790,28 +1887,25 @@ SOUL.md 是你的专属人格设定文件，可以定义：
                 else:
                     return f"⚠️ 无效操作: {action}\n\n使用 on 开启，off 关闭"
 
-                # 更新配置
-                setattr(bot_config, config_key, new_value)
-
-                # 更新模块级别的变量
-                if config_key == "TYPING_DELAY_ENABLED":
-                    from reply_delay import get_delay_config
-                    get_delay_config().enabled = new_value
-                elif config_key == "TIME_CONTEXT_ENABLED":
-                    global TIME_CONTEXT_ENABLED
-                    TIME_CONTEXT_ENABLED = new_value
+                # 更新用户配置
+                self.user_config_manager.set(user_id, config_key, new_value)
 
                 status = "✅ 已开启" if new_value else "❌ 已关闭"
-                return f"⚙️ {FEATURE_NAMES.get(config_key, config_key)}\n\n{status}"
+                return f"⚙️ {DISPLAY_NAMES.get(config_key, config_key)}\n\n{status}"
 
-        # 显示所有功能状态
+        # 显示所有功能状态（用户级别）
         status_lines = ["⚙️ 功能开关状态\n"]
-        for feature in ALL_FEATURES:
-            value = getattr(bot_config, feature, True)
+        user_config = self.user_config_manager.get_all(user_id)
+        for feature in ALL_KEYS:
+            value = user_config.get(feature, True)
             status = "✅" if value else "❌"
-            name = FEATURE_NAMES.get(feature, feature)
-            status_lines.append(f"{status} {name}")
+            name = DISPLAY_NAMES.get(feature, feature)
+            # 标记用户自定义的配置
+            is_custom = feature in self.user_config_manager._load_config(user_id)
+            marker = " *" if is_custom else ""
+            status_lines.append(f"{status} {name}{marker}")
 
+        status_lines.append("\n* 标记表示用户自定义设置")
         status_lines.append("\n💡 发送 /config help 查看详细帮助")
         return "\n".join(status_lines)
 

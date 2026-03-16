@@ -272,10 +272,6 @@ class EmotionStateManager:
         elif category == MoodCategory.CONFUSED:
             prompts.append(f"你现在{level}困惑，可能会多问一些问题。")
 
-        # 如果有原因，附加说明
-        if state.mood_reason and state.mood_intensity >= 0.6:
-            prompts.append(f"原因：{state.mood_reason}")
-
         if prompts:
             return f"\n\n## 当前情绪状态\n\n{' '.join(prompts)}"
 

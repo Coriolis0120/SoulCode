@@ -44,10 +44,29 @@ class TopicTrigger:
         # 追踪正在补充话题的用户（避免并发补充）
         self._refilling_users: set = set()
 
+    def _is_topic_trigger_enabled_for_user(self, user_id: str) -> bool:
+        """
+        检查用户是否启用了主动聊天功能
+
+        Args:
+            user_id: 用户 ID
+
+        Returns:
+            是否启用
+        """
+        # 先检查用户配置
+        if hasattr(self.bot, 'user_config_manager'):
+            return self.bot.user_config_manager.get(user_id, "topic_trigger_enabled", True)
+
+        # 回退到全局配置
+        cfg = get_config()
+        return getattr(cfg, 'TOPIC_TRIGGER_ENABLED', True)
+
     async def start(self):
         """启动检查循环"""
         cfg = get_config()
 
+        # 全局开关：如果全局关闭，整个触发器不启动
         if not getattr(cfg, 'TOPIC_TRIGGER_ENABLED', True):
             print("📭 话题触发器已禁用")
             return
@@ -96,6 +115,10 @@ class TopicTrigger:
             user_id: 用户 QQ 号
             user_dir: 用户工作目录
         """
+        # 检查用户级别的开关
+        if not self._is_topic_trigger_enabled_for_user(user_id):
+            return  # 该用户禁用了主动聊天
+
         cfg = get_config()
 
         # 检查是否有待发送的任务（检查调度器）

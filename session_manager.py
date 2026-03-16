@@ -141,6 +141,32 @@ class SessionManager:
 - [ ] 今天心情怎么样
 """
 
+    # 默认 SCHEDULE.md 内容
+    DEFAULT_SCHEDULE = """# 日程安排
+
+记录用户的课程、会议、待办等日程安排。
+
+## 今日日程
+<!-- 由 AI 自动维护，每天清理 -->
+
+## 本周日程
+<!-- 重要的本周事项 -->
+
+## 固定日程
+<!-- 每周固定的事项 -->
+
+## 待办事项
+<!-- 临时待办，完成后删除 -->
+
+## 元数据
+- last_updated: null
+"""
+
+    # 默认 CONFIG.json 内容
+    DEFAULT_CONFIG = {
+        "topic_trigger_enabled": True
+    }
+
     def __init__(self, workspace_base: str, session_timeout: int = 4 * 60 * 60):
         """
         初始化会话管理器
@@ -209,6 +235,18 @@ class SessionManager:
         if not triggers_file.exists():
             with open(triggers_file, 'w', encoding='utf-8') as f:
                 f.write(self.DEFAULT_TRIGGERS)
+
+        # 创建默认的 SCHEDULE.md（如果不存在）
+        schedule_file = working_dir / "SCHEDULE.md"
+        if not schedule_file.exists():
+            with open(schedule_file, 'w', encoding='utf-8') as f:
+                f.write(self.DEFAULT_SCHEDULE)
+
+        # 创建默认的 CONFIG.json（如果不存在）
+        config_file = working_dir / "CONFIG.json"
+        if not config_file.exists():
+            with open(config_file, 'w', encoding='utf-8') as f:
+                json.dump(self.DEFAULT_CONFIG, f, indent=2)
 
     def _save_sessions(self):
         """保存会话到文件"""

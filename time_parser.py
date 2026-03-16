@@ -83,6 +83,10 @@ def _parse_relative_time(expression: str, now: datetime) -> Optional[float]:
 
 def _parse_absolute_time(expression: str, now: datetime) -> Optional[float]:
     """解析绝对时间表达式（今天/明天 + 时间点）"""
+    # 如果包含具体日期（月/日），跳过，让 _parse_specific_datetime 处理
+    if re.search(r'\d+月\d+日', expression):
+        return None
+
     # 日期部分
     day_offset = 0
     if '明天' in expression:
@@ -239,6 +243,109 @@ def format_time_remaining(timestamp: float, now: datetime = None) -> str:
         if hours > 0:
             return f"{days}天{hours}小时后"
         return f"{days}天后"
+
+
+def parse_repeat_expression(expression: str) -> Optional[Tuple[str, str, Optional[int]]]:
+    """
+    解析周期性时间表达式
+
+    支持的格式：
+    - "每天9点提醒我吃药" → ("9点", "daily", None)
+    - "每周一10点提醒我开会" → ("10点", "weekly", 0)  # 0=周一
+    - "每周五下午3点" → ("下午3点", "weekly", 4)  # 4=周五
+    - "每月1号10点" → ("10点", "monthly", 1)
+
+    Args:
+        expression: 包含周期性表达式的字符串
+
+    Returns:
+        Tuple[str, str, Optional[int]]: (时间表达式, 周期类型, 周期参数)
+        - 周期类型: "daily", "weekly", "monthly"
+        - 周期参数: weekly 是星期几(0-6), monthly 是几号(1-31)
+        解析失败返回 None
+    """
+    if not expression:
+        return None
+
+    expression = expression.strip()
+
+    # 每天 + 时间
+    daily_patterns = [
+        r'每天(.+?)(?:提醒|叫我|通知)',
+        r'每天(.+)',
+    ]
+    for pattern in daily_patterns:
+        match = re.search(pattern, expression)
+        if match:
+            time_expr = match.group(1).strip()
+            return (time_expr, "daily", None)
+
+    # 每周X + 时间
+    weekday_map = {
+        '一': 0, '二': 1, '三': 2, '四': 3, '五': 4, '六': 5, '日': 6, '天': 6,
+        '1': 0, '2': 1, '3': 2, '4': 3, '5': 4, '6': 5, '7': 6,
+    }
+    weekly_pattern = r'每周([一二三四五六日天1-7])(.+?)(?:提醒|叫我|通知|$)'
+    match = re.search(weekly_pattern, expression)
+    if match:
+        weekday_char = match.group(1)
+        time_expr = match.group(2).strip()
+        weekday = weekday_map.get(weekday_char)
+        if weekday is not None:
+            return (time_expr, "weekly", weekday)
+
+    # 每月X号 + 时间
+    monthly_pattern = r'每月(\d{1,2})号?(.+?)(?:提醒|叫我|通知|$)'
+    match = re.search(monthly_pattern, expression)
+    if match:
+        day = int(match.group(1))
+        time_expr = match.group(2).strip()
+        if 1 <= day <= 31:
+            return (time_expr, "monthly", day)
+
+    return None
+
+
+def get_next_occurrence(repeat_type: str, repeat_param: Optional[int], now: datetime = None) -> Optional[datetime]:
+    """
+    获取下一次触发时间
+
+    Args:
+        repeat_type: "daily", "weekly", "monthly"
+        repeat_param: weekly 是星期几(0-6), monthly 是几号(1-31)
+        now: 当前时间
+
+    Returns:
+        datetime: 下一次触发时间
+    """
+    now = now or datetime.now()
+
+    if repeat_type == "daily":
+        # 明天同一时间
+        return now + timedelta(days=1)
+
+    elif repeat_type == "weekly" and repeat_param is not None:
+        # 下一个指定星期几
+        current_weekday = now.weekday()
+        days_ahead = repeat_param - current_weekday
+        if days_ahead <= 0:  # 如果已经过了或就是今天，找下周
+            days_ahead += 7
+        return now + timedelta(days=days_ahead)
+
+    elif repeat_type == "monthly" and repeat_param is not None:
+        # 下个月指定日期
+        next_month = now.month + 1
+        next_year = now.year
+        if next_month > 12:
+            next_month = 1
+            next_year += 1
+        try:
+            return now.replace(year=next_year, month=next_month, day=repeat_param)
+        except ValueError:
+            # 如果日期无效（如 2月30日），返回 None
+            return None
+
+    return None
 
 
 # 测试代码

@@ -1,6 +1,3 @@
-# ===== 用户配置（包含敏感 Token） =====
-config.py
-
 # ===== 用户数据（隐私） =====
 # 排除 workspace 下所有用户数据，但保留 _example 示例目录和 _shared 公用资源
 workspace/*
@@ -17,6 +14,10 @@ workspace/_shared/*
 !workspace/_shared/emojis/*.jpg
 !workspace/_shared/emojis/*.gif
 !workspace/_shared/emojis/README.md
+!workspace/*.example
+
+# ===== 敏感配置（从 workspace/secrets.json 读取） =====
+workspace/secrets.json
 
 # ===== 日志文件 =====
 *.log

@@ -32,12 +32,16 @@ class ScheduledTask:
     claude_session_id: str    # Claude 会话 ID
     status: str               # pending, completed, cancelled, failed
     created_at: float         # 创建时间
+    repeat: Optional[str] = None  # 周期类型: "daily", "weekly", "monthly"
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict) -> 'ScheduledTask':
+        # 兼容旧数据（没有 repeat 字段）
+        if 'repeat' not in data:
+            data['repeat'] = None
         return cls(**data)
 
 
@@ -397,6 +401,30 @@ class TaskScheduler:
 
 直接发消息，不要解释。"""
 
+                elif task.prompt.startswith("[后续关心]"):
+                    # 后续关心任务也需要检查日程
+                    is_proactive_chat = True
+                    care_content = task.prompt.replace("[后续关心]", "").strip()
+                    actual_prompt = f"""[后续关心任务]
+
+先用 Read 工具读取 SCHEDULE.md，检查：
+1. 用户现在是否在上课/开会（如果是，输出 [NO_REPLY]）
+2. 关心的话题是否还有意义：
+   - 比如问"到教室了吗"但课已经结束了 → 输出 [NO_REPLY]
+   - 比如问"吃上饭了吗"但已经过了饭点很久 → 输出 [NO_REPLY]
+   - 比如问"睡醒了吗"但已经是晚上了 → 输出 [NO_REPLY]
+
+如果以上检查都通过，再关心他。
+
+关心内容：{care_content}
+
+你主动关心他。注意：
+- 这是关心他的提示，不是他问你的问题
+- 语气要自然轻松，像朋友随口问问
+- 绝对不要回答关心内容本身，要主动发起关心
+
+直接发消息，不要解释。"""
+
                 # 调用 Claude Code 生成回复
                 response_text = ""
                 async for output in self.bot.claude.execute(
@@ -459,6 +487,10 @@ class TaskScheduler:
                 task.status = 'completed'
                 self._save_tasks()
 
+                # 如果是周期性任务，自动创建下一次任务
+                if task.repeat:
+                    self._create_next_periodic_task(task)
+
                 # 创建后续关心任务（如果是提醒类任务）
                 await self._maybe_create_followup_task(task)
 
@@ -474,7 +506,41 @@ class TaskScheduler:
         """获取任务的可读信息"""
         trigger_str = datetime.fromtimestamp(task.trigger_time).strftime("%m-%d %H:%M")
         remaining = format_time_remaining(task.trigger_time)
-        return f"[{task.task_id[:8]}] {trigger_str} ({remaining}) - {task.prompt[:30]}..."
+        repeat_str = f" [{task.repeat}]" if task.repeat else ""
+        return f"[{task.task_id[:8]}] {trigger_str} ({remaining}){repeat_str} - {task.prompt[:30]}..."
+
+    def _create_next_periodic_task(self, task: ScheduledTask):
+        """
+        为周期性任务创建下一次任务
+
+        Args:
+            task: 刚刚完成的周期性任务
+        """
+        from time_parser import get_next_occurrence
+
+        # 计算下一次触发时间
+        now = datetime.now()
+        next_time = get_next_occurrence(task.repeat, None, now)
+
+        if not next_time:
+            logger.warning(f"无法计算周期性任务 {task.task_id} 的下一次触发时间")
+            return
+
+        # 创建新任务
+        new_task = self.create_task(
+            user_id=task.user_id,
+            is_group=task.is_group,
+            prompt=task.prompt,
+            trigger_time=next_time.timestamp(),
+            working_dir=task.working_dir,
+            claude_session_id=task.claude_session_id
+        )
+
+        if new_task:
+            # 设置 repeat 字段
+            new_task.repeat = task.repeat
+            self._save_tasks()
+            logger.info(f"已创建下一次周期性任务 {new_task.task_id}，触发时间: {next_time.strftime('%Y-%m-%d %H:%M')}")
 
     async def _maybe_create_followup_task(self, task: ScheduledTask):
         """

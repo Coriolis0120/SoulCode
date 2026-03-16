@@ -20,9 +20,12 @@ from mcp.types import Tool, TextContent
 # 导入时间解析器和网易云 API
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from time_parser import parse_time_expression, format_time_remaining
+from time_parser import parse_time_expression, format_time_remaining, parse_repeat_expression
 from netease_api import search_song, get_lyric, get_song_url
 from schedule_manager import ScheduleManager
+from user_config import UserConfigManager
+from config_schema import CONFIG_SCHEMA, ALIAS_MAP, DISPLAY_NAMES, validate_value
+from config import EMAIL_CONFIGS
 
 # 创建 MCP 服务器
 app = Server("qq-bot-tools")
@@ -73,7 +76,8 @@ def create_scheduled_task(
     prompt: str,
     trigger_time: float,
     working_dir: str,
-    claude_session_id: str = ""
+    claude_session_id: str = "",
+    repeat: str = None
 ) -> dict:
     """创建定时任务并保存"""
     tasks = load_tasks()
@@ -88,7 +92,8 @@ def create_scheduled_task(
         "working_dir": working_dir,
         "claude_session_id": claude_session_id,
         "status": "pending",
-        "created_at": time.time()
+        "created_at": time.time(),
+        "repeat": repeat  # "daily", "weekly", "monthly" 或 None
     }
 
     tasks[task_id] = task
@@ -260,6 +265,53 @@ async def send_qq_image(user_id: str, image_path: str, is_group: bool = False) -
         return {"status": "failed", "error": str(e)}
 
 
+def send_email_smtp(user_id: str, to: str, subject: str, body: str) -> dict:
+    """通过 SMTP 发送邮件"""
+    import smtplib
+    from email.mime.text import MIMEText
+    from email.mime.multipart import MIMEMultipart
+    from email.utils import formataddr
+
+    # 检查用户是否配置了 SMTP
+    if user_id not in EMAIL_CONFIGS:
+        return {
+            "status": "failed",
+            "error": f"未配置邮箱。请在 config.py 的 EMAIL_CONFIGS 中添加 SMTP 配置。\n\n你的用户ID: {user_id}"
+        }
+
+    config = EMAIL_CONFIGS[user_id]
+
+    try:
+        # 创建邮件
+        msg = MIMEMultipart()
+        msg['From'] = formataddr((config.get("name", "Claude Bot"), config["email"]))
+        msg['To'] = to
+        msg['Subject'] = subject
+
+        # 添加正文
+        msg.attach(MIMEText(body, 'plain', 'utf-8'))
+
+        # 连接 SMTP 服务器并发送
+        smtp_server = config["smtp_server"]
+        smtp_port = config.get("smtp_port", 465)
+        email = config["email"]
+        password = config["password"]
+
+        # 使用 SSL 连接
+        with smtplib.SMTP_SSL(smtp_server, smtp_port) as server:
+            server.login(email, password)
+            server.sendmail(email, [to], msg.as_string())
+
+        return {"status": "ok", "message": f"邮件已发送到 {to}"}
+
+    except smtplib.SMTPAuthenticationError:
+        return {"status": "failed", "error": "SMTP 认证失败，请检查邮箱和授权码"}
+    except smtplib.SMTPException as e:
+        return {"status": "failed", "error": f"SMTP 错误: {str(e)}"}
+    except Exception as e:
+        return {"status": "failed", "error": f"发送失败: {str(e)}"}
+
+
 # 定义 MCP 工具
 @app.list_tools()
 async def list_tools() -> list[Tool]:
@@ -361,26 +413,37 @@ async def list_tools() -> list[Tool]:
 - 用户说"明天早上9点提醒我..."
 - 用户说"下午3点告诉我..."
 - 用户说"1小时后叫我..."
+- 用户说"每天早上9点提醒我..."（周期性任务）
+- 用户说"每周一10点提醒我..."（周期性任务）
+- 用户说"每月1号提醒我..."（周期性任务）
 
 参数说明：
 - time_expression: 时间表达式，支持中文自然语言
   - 相对时间: "10分钟后", "1小时后", "30秒后", "2天后"
   - 简写: "10分钟", "1小时"
   - 绝对时间: "明天早上9点", "下午3点", "今晚8点", "明天下午5点半"
+  - 周期性: "每天9点", "每周一10点", "每月1号10点"
 - prompt: 到时间后要执行的操作/提醒内容
   - 简单提醒: "提醒用户喝水"
   - 复杂任务: "告诉用户今天的待办事项，并询问是否需要帮助"
 
+周期性任务说明：
+- "每天X点" - 每天固定时间执行
+- "每周X Y点" - 每周固定星期几执行（如"每周一9点"）
+- "每月X号 Y点" - 每月固定日期执行（如"每月1号10点"）
+
 示例：
 - qq_schedule_message(time_expression="10分钟后", prompt="提醒用户喝水")
 - qq_schedule_message(time_expression="明天早上9点", prompt="早安提醒，告诉用户今天天气不错")
-- qq_schedule_message(time_expression="1小时后", prompt="提醒用户休息一下眼睛")""",
+- qq_schedule_message(time_expression="1小时后", prompt="提醒用户休息一下眼睛")
+- qq_schedule_message(time_expression="每天9点", prompt="提醒用户吃药")
+- qq_schedule_message(time_expression="每周一10点", prompt="提醒用户准备周会")""",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "time_expression": {
                         "type": "string",
-                        "description": "时间表达式，如 '10分钟后', '明天早上9点', '下午3点'"
+                        "description": "时间表达式，如 '10分钟后', '明天早上9点', '每天9点', '每周一10点'"
                     },
                     "prompt": {
                         "type": "string",
@@ -494,6 +557,101 @@ async def list_tools() -> list[Tool]:
                     }
                 },
                 "required": ["song_id"]
+            }
+        ),
+        Tool(
+            name="qq_set_config",
+            description="""修改 Bot 的行为配置。
+
+使用场景：
+- 用户说"不要主动聊天"、"别主动找我" → 设置 topic_trigger_enabled 为 false
+- 用户说"回复太慢了"、"不要打字延迟" → 设置 typing_delay_enabled 为 false
+- 用户说"表情太多了"、"不要发表情" → 设置 emoji_enabled 为 false
+- 用户说"表情概率太高" → 设置 emoji_probability 为较低值（如 0.2）
+- 用户说"想要打字效果" → 设置 typing_delay_enabled 为 true
+
+配置项说明：
+- typing_delay_enabled: 打字延迟模拟（true/false）
+- time_context_enabled: 时间上下文感知（true/false）
+- emotion_state_enabled: 情绪状态连续性（true/false）
+- emoji_enabled: 表情发送（true/false）
+- emoji_probability: 表情发送概率（0.0-1.0）
+- topic_trigger_enabled: 主动聊天触发器（true/false）
+- topic_auto_refill_enabled: 话题自动补充（true/false）
+- scheduler_enabled: 定时消息调度器（true/false）
+
+示例：
+- qq_set_config(key="topic_trigger_enabled", value="false")
+- qq_set_config(key="emoji_probability", value="0.2")""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "description": "配置项名称（如 topic_trigger_enabled, emoji_enabled）"
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "配置值（布尔值用 true/false，数字用字符串）"
+                    }
+                },
+                "required": ["key", "value"]
+            }
+        ),
+        Tool(
+            name="qq_get_config",
+            description="""查看 Bot 配置项的当前状态。
+
+使用场景：
+- 用户问"我的配置是什么"
+- 用户想确认某个配置是否开启
+
+示例：
+- qq_get_config() - 查看所有配置
+- qq_get_config(key="topic_trigger_enabled") - 查看单个配置""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "description": "配置项名称（可选，不填则返回所有配置）"
+                    }
+                },
+                "required": []
+            }
+        ),
+        Tool(
+            name="qq_send_email",
+            description="""发送邮件。
+
+使用场景：
+- 用户说"帮我发邮件"
+- 用户说"给 xxx 发邮件，内容是 xxx"
+- 用户说"发邮件通知 xxx"
+
+参数：
+- to: 收件人邮箱地址
+- subject: 邮件主题
+- body: 邮件正文内容
+
+注意：需要先在 config.py 的 EMAIL_CONFIGS 中配置 SMTP 信息才能使用。""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "to": {
+                        "type": "string",
+                        "description": "收件人邮箱地址"
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": "邮件主题"
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "邮件正文内容"
+                    }
+                },
+                "required": ["to", "subject", "body"]
             }
         ),
     ]
@@ -627,10 +785,21 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
         if not time_expr or not prompt:
             return [TextContent(type="text", text="❌ 请提供时间表达式和提醒内容")]
 
-        # 解析时间
-        trigger_time = parse_time_expression(time_expr)
+        # 检查是否为周期性任务
+        repeat_info = parse_repeat_expression(time_expr)
+        repeat_type = None
+        actual_time_expr = time_expr
+
+        if repeat_info:
+            # 周期性任务
+            actual_time_expr, repeat_type, _ = repeat_info
+            trigger_time = parse_time_expression(actual_time_expr)
+        else:
+            # 普通任务
+            trigger_time = parse_time_expression(time_expr)
+
         if not trigger_time:
-            return [TextContent(type="text", text=f"❌ 无法解析时间表达式: {time_expr}\n支持格式: '10分钟后', '明天早上9点', '下午3点' 等")]
+            return [TextContent(type="text", text=f"❌ 无法解析时间表达式: {time_expr}\n支持格式: '10分钟后', '明天早上9点', '每天9点', '每周一10点' 等")]
 
         # 检查时间是否已过
         if trigger_time <= time.time():
@@ -646,7 +815,8 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             prompt=prompt,
             trigger_time=trigger_time,
             working_dir=workspace,
-            claude_session_id=claude_session_id
+            claude_session_id=claude_session_id,
+            repeat=repeat_type
         )
 
         # 自动更新 SCHEDULE.md（联动日程管理）
@@ -669,8 +839,9 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
         # 格式化返回信息
         trigger_str = datetime.fromtimestamp(trigger_time).strftime("%Y-%m-%d %H:%M")
         remaining = format_time_remaining(trigger_time)
+        repeat_str = f"\n周期: {repeat_type}" if repeat_type else ""
 
-        return [TextContent(type="text", text=f"✅ 定时任务已创建\n\n任务ID: {task['task_id']}\n触发时间: {trigger_str}\n（{remaining}）\n内容: {prompt[:50]}{'...' if len(prompt) > 50 else ''}")]
+        return [TextContent(type="text", text=f"✅ 定时任务已创建\n\n任务ID: {task['task_id']}\n触发时间: {trigger_str}\n（{remaining}）{repeat_str}\n内容: {prompt[:50]}{'...' if len(prompt) > 50 else ''}")]
 
     elif name == "qq_list_scheduled_tasks":
         tasks = get_user_tasks(user_id)
@@ -686,7 +857,8 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             trigger_str = datetime.fromtimestamp(task["trigger_time"]).strftime("%m-%d %H:%M")
             remaining = format_time_remaining(task["trigger_time"])
             prompt_preview = task["prompt"][:30] + "..." if len(task["prompt"]) > 30 else task["prompt"]
-            lines.append(f"• [{task['task_id'][:8]}] {trigger_str} ({remaining})")
+            repeat_str = f" [{task.get('repeat', '')}]" if task.get('repeat') else ""
+            lines.append(f"• [{task['task_id'][:8]}] {trigger_str} ({remaining}){repeat_str}")
             lines.append(f"  {prompt_preview}")
 
         return [TextContent(type="text", text="\n".join(lines))]
@@ -772,6 +944,128 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             return [TextContent(type="text", text=f"🎵 歌曲链接:\n\n播放地址: {url}\n\n页面地址: {page_url}")]
         except Exception as e:
             return [TextContent(type="text", text=f"❌ 获取链接失败: {str(e)}")]
+
+    elif name == "qq_set_config":
+        config_key = arguments.get("key", "")
+        config_value = arguments.get("value", "")
+
+        if not config_key or not config_value:
+            return [TextContent(type="text", text="❌ 请提供配置项名称和值")]
+
+        # 支持别名（如 "主动聊天" -> "topic_trigger_enabled"）
+        actual_key = ALIAS_MAP.get(config_key, config_key)
+
+        # 检查配置项是否存在
+        field = None
+        for f in CONFIG_SCHEMA:
+            if f.key == actual_key:
+                field = f
+                break
+
+        if not field:
+            available_keys = [f.key for f in CONFIG_SCHEMA]
+            return [TextContent(type="text", text=f"❌ 未知配置项: {config_key}\n\n可用配置: {', '.join(available_keys)}")]
+
+        # 解析值
+        if field.type == bool:
+            if config_value.lower() in ("true", "1", "on", "yes", "开", "开启"):
+                parsed_value = True
+            elif config_value.lower() in ("false", "0", "off", "no", "关", "关闭"):
+                parsed_value = False
+            else:
+                return [TextContent(type="text", text=f"❌ 布尔值格式错误，使用 true/false 或 开/关")]
+        elif field.type == float:
+            try:
+                parsed_value = float(config_value)
+            except ValueError:
+                return [TextContent(type="text", text=f"❌ 数字格式错误")]
+        elif field.type == int:
+            try:
+                parsed_value = int(config_value)
+            except ValueError:
+                return [TextContent(type="text", text=f"❌ 整数格式错误")]
+        else:
+            parsed_value = config_value
+
+        # 验证值
+        is_valid, _ = validate_value(actual_key, parsed_value)
+        if not is_valid:
+            return [TextContent(type="text", text=f"❌ 配置值无效: {parsed_value}\n\n{field.display_name} 的有效范围请检查文档")]
+
+        # 获取用户工作目录
+        user_workspace = get_user_workspace(user_id)
+
+        # 创建用户配置管理器并设置
+        config_manager = UserConfigManager()
+        success = config_manager.set(user_id, actual_key, parsed_value)
+
+        if success:
+            display_name = DISPLAY_NAMES.get(actual_key, actual_key)
+            value_str = "已开启" if parsed_value is True else ("已关闭" if parsed_value is False else str(parsed_value))
+            return [TextContent(type="text", text=f"✅ {display_name} {value_str}")]
+        else:
+            return [TextContent(type="text", text=f"❌ 配置保存失败")]
+
+    elif name == "qq_get_config":
+        config_key = arguments.get("key", "")
+
+        # 获取用户工作目录
+        user_workspace = get_user_workspace(user_id)
+
+        # 创建用户配置管理器
+        config_manager = UserConfigManager()
+
+        if config_key:
+            # 查询单个配置
+            actual_key = ALIAS_MAP.get(config_key, config_key)
+            value = config_manager.get(user_id, actual_key, None)
+
+            if value is None:
+                # 尝试从 schema 获取默认值
+                for f in CONFIG_SCHEMA:
+                    if f.key == actual_key:
+                        value = f.default
+                        break
+
+            if value is None:
+                return [TextContent(type="text", text=f"❌ 未知配置项: {config_key}")]
+
+            display_name = DISPLAY_NAMES.get(actual_key, actual_key)
+            value_str = "✅ 开启" if value is True else ("❌ 关闭" if value is False else str(value))
+            return [TextContent(type="text", text=f"⚙️ {display_name}\n\n{value_str}")]
+
+        else:
+            # 查询所有配置
+            lines = ["⚙️ 你的配置:\n"]
+            for f in CONFIG_SCHEMA:
+                value = config_manager.get(user_id, f.key, f.default)
+                status = "✅" if value is True else ("❌" if value is False else f"📊 {value}")
+                # 标记用户自定义
+                is_custom = f.key in config_manager._load_config(user_id)
+                marker = " *" if is_custom else ""
+                lines.append(f"{status} {f.display_name}{marker}")
+
+            lines.append("\n* 标记表示你自定义的设置")
+            return [TextContent(type="text", text="\n".join(lines))]
+
+    elif name == "qq_send_email":
+        to_email = arguments.get("to", "")
+        subject = arguments.get("subject", "")
+        body = arguments.get("body", "")
+
+        if not to_email or not subject or not body:
+            return [TextContent(type="text", text="❌ 请提供收件人、主题和正文")]
+
+        # 验证邮箱格式
+        if "@" not in to_email or "." not in to_email:
+            return [TextContent(type="text", text="❌ 请提供有效的邮箱地址")]
+
+        result = send_email_smtp(user_id, to_email, subject, body)
+
+        if result.get("status") == "ok":
+            return [TextContent(type="text", text=f"✅ 邮件已发送\n\n收件人: {to_email}\n主题: {subject}")]
+        else:
+            return [TextContent(type="text", text=f"❌ {result.get('error', '发送失败')}")]
 
     else:
         return [TextContent(type="text", text=f"未知工具: {name}")]

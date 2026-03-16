@@ -47,7 +47,7 @@ class DelayConfig:
 
 
 def get_delay_config() -> DelayConfig:
-    """从 config.py 获取延迟配置"""
+    """从 config.py 获取延迟配置（全局默认）"""
     if config is None:
         return DelayConfig()
 
@@ -61,6 +61,36 @@ def get_delay_config() -> DelayConfig:
         per_message_min=getattr(config, 'TYPING_MIN_DELAY', 1.0),
         per_message_max=getattr(config, 'TYPING_MAX_DELAY', 5.0),
         per_char_delay=getattr(config, 'TYPING_PER_CHAR_DELAY', 0.12),
+    )
+
+
+def get_user_delay_config(user_id: str, user_config_manager=None) -> DelayConfig:
+    """
+    获取用户级别的延迟配置
+
+    Args:
+        user_id: 用户 ID
+        user_config_manager: 用户配置管理器（可选，如果不提供则使用全局配置）
+
+    Returns:
+        DelayConfig 实例
+    """
+    if user_config_manager is None:
+        return get_delay_config()
+
+    # 获取用户配置
+    enabled = user_config_manager.get(user_id, "typing_delay_enabled", True)
+
+    # 其他参数使用全局默认
+    base_config = get_delay_config()
+
+    return DelayConfig(
+        enabled=enabled,
+        initial_min=base_config.initial_min,
+        initial_max=base_config.initial_max,
+        per_message_min=base_config.per_message_min,
+        per_message_max=base_config.per_message_max,
+        per_char_delay=base_config.per_char_delay,
     )
 
 

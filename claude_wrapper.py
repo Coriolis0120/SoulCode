@@ -115,6 +115,20 @@ class ClaudeCodeWrapper:
                 logger.warning(f"读取 STYLE_GUIDE.md 失败: {e}")
         return None
 
+    def _read_style_md(self, working_dir: str) -> Optional[str]:
+        """读取用户的说话风格偏好 STYLE.md"""
+        style_path = os.path.join(working_dir, "STYLE.md")
+        if os.path.exists(style_path):
+            try:
+                with open(style_path, "r", encoding="utf-8") as f:
+                    content = f.read().strip()
+                if content:
+                    logger.debug(f"读取到 STYLE.md: {len(content)} 字符")
+                    return content
+            except Exception as e:
+                logger.warning(f"读取 STYLE.md 失败: {e}")
+        return None
+
     async def execute(
         self,
         message: str,
@@ -169,6 +183,11 @@ class ClaudeCodeWrapper:
         style_content = self._read_style_guide(session.working_dir)
         if style_content:
             system_prefix += f"\n\n## ========== 回复风格指南 (STYLE_GUIDE.md) ==========\n\n{style_content}\n"
+
+        # 读取用户的说话风格偏好 STYLE.md
+        style_md_content = self._read_style_md(session.working_dir)
+        if style_md_content:
+            system_prefix += f"\n\n## ========== 说话风格偏好 (STYLE.md) ==========\n\n{style_md_content}\n"
 
         # 注入当前北京时间
         from datetime import datetime, timezone, timedelta
