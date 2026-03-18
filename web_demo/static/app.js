@@ -132,6 +132,10 @@ class ChatApp {
                 this.addImage(data.content);
                 break;
 
+            case 'emoji':
+                this.addEmoji(data.content);
+                break;
+
             case 'done':
                 this.finalizeBotMessage(data.content);
                 break;
@@ -274,6 +278,30 @@ class ChatApp {
 
         messageDiv.appendChild(img);
         this.messagesContainer.appendChild(messageDiv);
+        this.scrollToBottom();
+    }
+
+    addEmoji(base64Data) {
+        // 表情图片 - 尺寸较小，不单独成消息
+        const img = document.createElement('img');
+        img.src = base64Data;
+        img.alt = 'Emoji';
+        img.className = 'emoji-image';
+        img.style.cssText = 'width: 80px; height: 80px; border-radius: 12px; margin: 4px;';
+
+        // 如果有当前消息容器，追加到里面
+        if (this.currentBotMessage) {
+            this.currentBotMessage.appendChild(img);
+        } else {
+            // 否则创建新消息
+            const messageDiv = document.createElement('div');
+            messageDiv.className = 'message bot-message';
+            const contentDiv = document.createElement('div');
+            contentDiv.className = 'message-content';
+            contentDiv.appendChild(img);
+            messageDiv.appendChild(contentDiv);
+            this.messagesContainer.appendChild(messageDiv);
+        }
         this.scrollToBottom();
     }
 

@@ -54,31 +54,48 @@ EXCLUDED_TOOLS = [
     "mcp__auth-browser__auth_browser_delete_cookies",
 ]
 
-# EMOJI 标签转换映射
-EMOJI_MAP = {
-    "开心": "😊", "高兴": "😊", "快乐": "😄",
-    "可爱": "🥰", "撒娇": "🥺", "卖萌": "😝",
-    "难过": "😢", "伤心": "😭", "委屈": "🥺",
-    "生气": "😠", "愤怒": "😤",
-    "惊讶": "😲", "震惊": "😱",
-    "思考": "🤔", "疑惑": "🤨",
-    "困": "😴", "累": "😩",
-    "调皮": "😜", "得意": "😏",
-    "害羞": "😳", "尴尬": "😅",
-    "爱心": "❤️", "喜欢": "💕",
-    "加油": "💪", "棒": "👍",
-    "再见": "👋", "晚安": "🌙",
-}
-
 import re
-EMOJI_PATTERN = re.compile(r'\[EMOJI:([^\]]+)\]')
+import base64
 
-def convert_emoji_tags(text: str) -> str:
-    """将 [EMOJI:xxx] 标签转换为 emoji"""
+EMOJI_PATTERN = re.compile(r'\[EMOJI:([^\]]+)\]')
+EMOJI_DIR = WORKSPACE_DIR / "emojis"
+
+def get_emoji_image_base64(emotion: str) -> str:
+    """获取表情图片的 base64 数据"""
+    # 尝试多种文件名格式
+    possible_names = [
+        f"{emotion}.png",
+        f"{emotion}.jpg",
+        f"{emotion}.gif",
+    ]
+
+    for name in possible_names:
+        emoji_path = EMOJI_DIR / name
+        if emoji_path.exists():
+            try:
+                with open(emoji_path, "rb") as f:
+                    data = base64.b64encode(f.read()).decode()
+                    ext = name.split(".")[-1]
+                    return f"data:image/{ext};base64,{data}"
+            except Exception as e:
+                print(f"读取表情图片失败: {e}")
+    return None
+
+def extract_and_send_emojis(text: str):
+    """从文本中提取 EMOJI 标签，返回 (清理后的文本, [emoji_base64列表])"""
+    emojis = []
+
     def replace_tag(match):
         emotion = match.group(1)
-        return EMOJI_MAP.get(emotion, "")
-    return EMOJI_PATTERN.sub(replace_tag, text)
+        emoji_data = get_emoji_image_base64(emotion)
+        if emoji_data:
+            emojis.append(emoji_data)
+        return ""  # 移除标签
+
+    cleaned_text = EMOJI_PATTERN.sub(replace_tag, text)
+    # 清理多余的空白
+    cleaned_text = re.sub(r' +', ' ', cleaned_text).strip()
+    return cleaned_text, emojis
 
 # 工具状态映射
 TOOL_STATUS_MAP = {
@@ -144,8 +161,8 @@ async def websocket_endpoint(websocket: WebSocket):
                             # 文本内容，流式发送
                             content = output.get("content", "")
                             current_text += content
-                            # 转换 EMOJI 标签
-                            content = convert_emoji_tags(content)
+                            # 处理 EMOJI 标签（移除标签，稍后发送图片）
+                            content, _ = extract_and_send_emojis(content)
                             await websocket.send_json({
                                 "type": "text",
                                 "content": content
@@ -192,8 +209,17 @@ async def websocket_endpoint(websocket: WebSocket):
                         "content": f"处理失败: {str(e)}"
                     })
 
-                # 发送完成信号（转换 EMOJI 标签）
-                full_response = convert_emoji_tags(full_response)
+                # 提取并发送表情图片
+                full_response, emoji_list = extract_and_send_emojis(full_response)
+
+                # 发送表情图片
+                for emoji_data in emoji_list:
+                    await websocket.send_json({
+                        "type": "emoji",
+                        "content": emoji_data
+                    })
+
+                # 发送完成信号
                 await websocket.send_json({
                     "type": "done",
                     "content": full_response
