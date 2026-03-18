@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概述
 
-QQ Claude Code Bot - 通过 QQ 消息远程调用 Claude Code，实现移动端代码开发能力。
+QQ Claude Code Bot - 通过 QQ 消息远程调用 Claude Code，实现移动端代码开发能力和 AI 伴侣功能。
 
 ## 核心架构
 
@@ -22,34 +22,47 @@ QQ 用户 → Napcat(QQ协议) → WebSocket → simple_bot.py → claude_wrappe
 
 ```
 qq-claude-bot/
-├── simple_bot.py        # QQ Bot 主程序（主要使用）
-├── claude_wrapper.py    # Claude Code CLI 封装
-├── session_manager.py   # 会话管理
-├── scheduler.py         # 定时任务调度器
-├── time_parser.py       # 自然语言时间解析
-├── trigger_manager.py   # 话题触发器管理
-├── topic_trigger.py     # 主动聊天触发器
-├── topic_searcher.py    # 话题搜索器（可独立运行）
-├── reply_delay.py       # 回复延迟模拟（模拟真人打字）
-├── time_context.py      # 时间上下文感知（根据时间调整行为）
-├── emotion_state.py     # 情绪状态连续性（跨对话保持情绪）
-├── config.py            # 配置文件（含系统提示词、表情映射、功能开关）
-├── qq_mcp_server.py     # MCP Server（QQ 工具）
-├── bot.py               # 基于 ncatbot 的替代实现（备用）
-├── test_*.py            # 测试文件
-├── CLAUDE.md            # 本文件
-└── workspace/           # 用户工作目录
-    ├── sessions.json    # 会话持久化
-    ├── scheduled_tasks.json  # 定时任务持久化
-    └── user_{qq}/       # 每个用户的独立空间
-        ├── SOUL.md      # 专属人格设定
-        ├── MEMORY.md    # 长期记忆
-        ├── TRIGGERS.md  # 话题触发器记录
-        ├── bot.log      # Bot 日志（可被 Bot 自己读取）
-        ├── emojis/      # 用户表情包
-        ├── images/      # 生成的图片
-        ├── received_images/  # 接收的图片
-        └── received_files/   # 接收的文件
+├── simple_bot.py           # QQ Bot 主程序（主要使用）
+├── claude_wrapper.py       # Claude Code CLI 封装
+├── session_manager.py      # 会话管理
+├── scheduler.py            # 定时任务调度器
+├── time_parser.py          # 自然语言时间解析
+├── trigger_manager.py      # 话题触发器管理
+├── topic_trigger.py        # 主动聊天触发器
+├── topic_searcher.py       # 话题搜索器（可独立运行）
+├── reply_delay.py          # 回复延迟模拟（模拟真人打字）
+├── time_context.py         # 时间上下文感知（根据时间调整行为）
+├── emotion_state.py        # 情绪状态连续性（跨对话保持情绪）
+├── emotion_analyzer.py     # 情绪分析器（关键词/颜文字识别）
+├── life_simulator.py       # 生活模拟器（生成主动聊天话题）
+├── schedule_manager.py     # 日程管理（SCHEDULE.md 读写）
+├── user_config.py          # 用户级别配置管理
+├── config_schema.py        # 配置项 Schema 定义
+├── netease_api.py          # 网易云音乐 API 封装
+├── auth_browser.py         # 认证浏览器 MCP Server
+├── config.py               # 配置文件（含系统提示词、表情映射、功能开关）
+├── qq_mcp_server.py        # MCP Server（QQ 工具）
+├── bot.py                  # 基于 ncatbot 的替代实现（备用）
+├── test_*.py               # 测试文件
+├── CLAUDE.md               # 本文件
+└── workspace/              # 用户工作目录
+    ├── sessions.json       # 会话持久化
+    ├── scheduled_tasks.json # 定时任务持久化
+    ├── secrets.json        # 敏感配置（API Key、Token 等）
+    ├── _shared/            # 多用户共享资源
+    └── user_{qq}/          # 每个用户的独立空间
+        ├── SOUL.md         # 专属人格设定
+        ├── MEMORY.md       # 长期记忆
+        ├── SCHEDULE.md     # 日程安排
+        ├── TRIGGERS.md     # 话题触发器记录
+        ├── CONFIG.json     # 用户级别配置
+        ├── bot.log         # Bot 日志（可被 Bot 自己读取）
+        ├── emojis/         # 用户表情包
+        ├── images/         # 生成的图片
+        ├── received_images/ # 接收的图片
+        ├── received_files/ # 接收的文件
+        ├── auth_cookies/   # 网站登录态 Cookies
+        └── browser_screenshots/ # 浏览器截图
 ```
 
 ## 常用命令
@@ -58,14 +71,14 @@ qq-claude-bot/
 # 启动 Bot（前台运行，方便调试）
 PYTHONUNBUFFERED=1 python3 simple_bot.py
 
-# 后台运行（日志自动写入 workspace/user_{qq}/bot.log）
+# 后台运行
 PYTHONUNBUFFERED=1 nohup python3 simple_bot.py > /dev/null 2>&1 &
 
 # 停止 Bot
 pkill -f simple_bot.py
 
-# 查看实时日志（根据 LOG_USER_ID 配置）
-tail -f workspace/user_3518852911/bot.log
+# 查看实时日志
+tail -f /root/qq-claude-bot/bot.log
 
 # 查看 Claude Code 日志
 tail -f /tmp/claude_wrapper.log
@@ -95,8 +108,15 @@ env -i HOME=$HOME PATH="$PATH" claude -p "回复你好" --output-format stream-j
 | `reply_delay.py` | 回复延迟模拟：根据消息长度计算打字延迟，让回复更像真人 |
 | `time_context.py` | 时间上下文感知：根据时间段调整延迟和行为（深夜困倦等） |
 | `emotion_state.py` | 情绪状态连续性：跨对话保持情绪状态，让交互更连贯 |
-| `config.py` | 配置：Napcat 地址、白名单、系统提示词、功能开关、表情映射、话题触发器配置 |
-| `qq_mcp_server.py` | MCP Server：提供 qq_send_file、qq_send_image、qq_send_message、qq_download_image、qq_schedule_message 等工具（通过环境变量获取用户信息） |
+| `emotion_analyzer.py` | 情绪分析器：关键词匹配、颜文字识别、用户情绪感知 |
+| `life_simulator.py` | 生活模拟器：生成符合人格和时间的生活事件作为主动聊天话题 |
+| `schedule_manager.py` | 日程管理：SCHEDULE.md 读写、获取用户当前活动 |
+| `user_config.py` | 用户配置管理：每个用户独立的 CONFIG.json |
+| `config_schema.py` | 配置项 Schema：集中定义所有配置项的元数据 |
+| `netease_api.py` | 网易云音乐 API：搜索歌曲、获取歌词 |
+| `auth_browser.py` | 认证浏览器 MCP：保存 Cookies、访问登录态页面 |
+| `config.py` | 配置：Napcat 地址、白名单、系统提示词、功能开关、表情映射 |
+| `qq_mcp_server.py` | MCP Server：提供 QQ 相关工具（发消息、发文件、定时任务、音乐、OCR、语音识别等） |
 
 > 注：`bot.py` 是基于 ncatbot 库的替代实现，当前主要使用 `simple_bot.py`
 
@@ -158,24 +178,17 @@ Bot 支持根据回复情绪自动发送表情图片：
 **工作流程：**
 1. Claude 回复末尾附带 `[EMOJI:情绪]` 标签（通过系统提示词引导）
 2. Bot 解析标签，从回复中移除标签文本
-3. 根据概率 `EMOJI_PROBABILITY` 决定是否发送
-4. 从 `EMOJI_MAPPING` 查找对应表情文件，或直接匹配 `{情绪}.png`
-5. 使用 base64 编码发送到 QQ
+3. 如果没有标签，`emotion_analyzer.py` 会自动分析文本情绪
+4. 根据概率 `EMOJI_PROBABILITY` 决定是否发送
+5. 从 `EMOJI_MAPPING` 查找对应表情文件，或直接匹配 `{情绪}.png`
+6. 使用 base64 编码发送到 QQ
 
 **配置项（config.py）：**
 ```python
 EMOJI_ENABLED = True                    # 是否启用
-EMOJI_PROBABILITY = 0.4                 # 发送概率 (0.0 - 1.0)
+EMOJI_PROBABILITY = 0.5                 # 发送概率 (0.0 - 1.0)
 EMOJI_DIR_NAME = "emojis"               # 表情目录名（相对于用户 workspace）
 EMOJI_TAG_PATTERN = r'\[EMOJI:([^\]]+)\]'  # 标签正则
-
-EMOJI_MAPPING = {
-    "开心": ["开心.png"],
-    "心动": ["心动.png"],
-    "贴贴": ["贴贴.png"],
-    "高兴": ["开心.png"],  # 同义词映射
-    # ... 更多映射
-}
 ```
 
 **表情文件位置：** `workspace/user_{qq}/emojis/`
@@ -186,15 +199,47 @@ EMOJI_MAPPING = {
 - 下载到 `workspace/user_{qq}/received_images/` 或 `received_files/`
 - 在消息中附加文件路径信息
 - Claude 使用 Read 工具读取文件，或用图片分析工具处理图片
+- 语音消息下载到 `received_files/`（.amr 格式）
 
 ### 用户专属文件
 
-每个用户工作目录下有三个特殊文件：
+每个用户工作目录下有多个特殊文件：
 - `SOUL.md` - 专属人格设定，定义 Claude 的性格、说话风格
-- `MEMORY.md` - 长期记忆，记录关于用户的重要信息
+- `MEMORY.md` - 长期记忆，记录关于用户的重要信息（基本信息、喜好、重要事件、回忆）
+- `SCHEDULE.md` - 日程安排，记录今日日程、本周日程、固定日程、待办事项
 - `TRIGGERS.md` - 话题触发器，存储主动聊天话题
+- `CONFIG.json` - 用户级别配置，覆盖全局默认配置
 
-这三个文件会在每次对话时自动注入到系统提示中。
+这些文件会在每次对话时自动注入到系统提示中。
+
+### 日程管理机制
+
+`ScheduleManager` 管理 SCHEDULE.md 文件：
+- 支持今日日程、本周日程、固定日程、待办事项四种类型
+- `get_current_activity()` 方法检查用户当前是否在上课/开会
+- 主动聊天前会检查 SCHEDULE.md，避免在用户忙碌时打扰
+
+**SCHEDULE.md 格式：**
+```markdown
+# 日程安排（2026-03-17 周一）
+
+## 今日日程
+- [ ] 15:10 计算机组织与体系结构
+- [x] 22:00 晚间例会
+
+## 本周日程
+- [ ] 周三 项目汇报
+
+## 固定日程
+- 每周一 10:00 组会
+
+## 待办事项
+- [ ] 充值澡卡
+- [x] 已完成的事项
+
+## 元数据
+- last_updated: 2026-03-17T14:20:00
+```
 
 ### 定时消息机制
 
@@ -209,57 +254,60 @@ Bot 支持延时/定时发送消息，实现主动发消息能力：
 **时间表达式支持：**
 - 相对时间："10分钟后"、"1小时后"、"30秒后"、"2天后"
 - 绝对时间："明天早上9点"、"下午3点"、"今晚8点"、"明天下午5点半"
+- 周期性："每天9点"、"每周一10点"、"每月1号10点"
 
 **并发控制：**
 - 使用 `_running_task_ids` 集合防止同一任务重复执行
 - 使用用户级锁 `_user_locks` 防止定时任务与对话冲突
 - 如果定时任务触发时用户正在对话，任务会等待对话完成后执行
 
-**配置项（config.py）：**
-```python
-SCHEDULER_CHECK_INTERVAL = 10   # 检查间隔（秒）
-SCHEDULER_MAX_TASKS_PER_USER = 10  # 每用户最大待执行任务数
-```
-
 ### 主动聊天机制（话题触发器）
 
-Bot 支持在用户不活跃时主动发起聊天，基于话题触发器实现：
+Bot 支持在用户不活跃时主动发起聊天，基于话题触发器和生活模拟器实现：
 
 **工作流程：**
-1. `TopicTrigger` 每 5 分钟检查所有用户（`TOPIC_CHECK_INTERVAL`）
+1. `TopicTrigger` 定期检查所有用户（`TOPIC_CHECK_INTERVAL`）
 2. 检查用户是否满足触发条件：距上次主动消息超过阈值、用户不活跃、非静默时段
-3. 从 TRIGGERS.md 按优先级概率选择话题
-4. 随机延迟 10-60 分钟后发送
-5. 调用 Claude 生成消息并发送
+3. 优先使用 `LifeSimulator` 生成的生活事件（70% 概率），否则从 TRIGGERS.md 选择话题
+4. 检查 SCHEDULE.md，如果用户正在上课/开会则跳过
+5. 随机延迟后发送
+6. 调用 Claude 生成消息并发送
+
+**生活模拟器：**
+- 根据当前时间和人格生成符合场景的生活事件
+- 例如：深夜生成"还在熬夜"、中午生成"在吃饭"
+- 失败时使用备用事件
+
+**TRIGGERS.md 格式：**
+```markdown
+### 高优先级（50%概率）
+- [ ] 话题1 @过期:2026-03-17
+- [x] 已完成话题
+
+### 中优先级（30%概率）
+- [ ] 话题2（长期话题）
+
+### 低优先级（10%概率）
+- [ ] 话题3
+```
 
 **话题补充机制：**
 - 当话题不足时（< `TOPIC_AUTO_REFILL_THRESHOLD`），自动调用 Claude 搜索网络补充
 - 也可手动运行 `python3 topic_searcher.py` 批量补充
 
-**TRIGGERS.md 格式：**
-```markdown
-### 高优先级（30%概率）
-- [ ] 话题1
-- [x] 已完成话题
+### 情绪分析机制
 
-### 中优先级（15%概率）
-- [ ] 话题2
+`EmotionAnalyzer` 提供情绪识别能力：
+- **关键词匹配**：检测"开心"、"难过"、"撒娇"等情绪关键词
+- **颜文字识别**：识别 `(≧▽≦)`、`(つ´ω`)つ` 等颜文字
+- **用户情绪感知**：分析用户消息的情绪，返回极简提示如"【他很开心】"
 
-### 低优先级（5%概率）
-- [ ] 话题3
-```
+### 用户配置机制
 
-**配置项（config.py）：**
-```python
-TOPIC_TRIGGER_ENABLED = True           # 是否启用
-TOPIC_CHECK_INTERVAL = 300            # 检查间隔（秒）
-TOPIC_MIN_INTERVAL_HOURS = 4          # 两次主动消息最小间隔（小时）
-TOPIC_USER_INACTIVE_HOURS = 2         # 用户不活跃阈值（小时）
-TOPIC_QUIET_HOURS_START = 23          # 静默时段开始（时）
-TOPIC_QUIET_HOURS_END = 8             # 静默时段结束（时）
-TOPIC_AUTO_REFILL_ENABLED = True      # 是否自动补充话题
-TOPIC_AUTO_REFILL_THRESHOLD = 2       # 触发补充的话题数阈值
-```
+每个用户可以有独立的配置，存储在 `CONFIG.json`：
+- 配置优先级：用户配置 > 全局默认
+- 支持的配置项：打字延迟、时间上下文、情绪状态、表情发送、主动聊天、生活模拟等
+- 配置项定义集中在 `config_schema.py`
 
 ## QQ 用户命令
 
@@ -279,13 +327,18 @@ TOPIC_AUTO_REFILL_THRESHOLD = 2       # 触发补充的话题数阈值
 - `time` / `时间` - 时间上下文感知
 - `emotion` / `情绪` - 情绪状态连续性
 - `emoji` / `表情` - 表情发送
+- `emoji_prob` / `表情概率` - 表情发送概率
 - `topic` / `trigger` / `主动聊天` - 主动聊天触发器
 - `refill` / `补充` - 话题自动补充
 - `scheduler` / `定时` - 定时消息调度器
+- `life` / `生活` - 生活模拟
+- `typing_status` / `输入状态` - 输入状态显示
+- `tool_status` / `工具状态` - 工具状态消息
 
 示例：
 - `/config typing off` - 关闭打字延迟
 - `/config 表情 on` - 开启表情发送
+- `/config emoji_prob 0.8` - 设置表情发送概率为 80%
 
 ## 配置
 
@@ -293,15 +346,26 @@ TOPIC_AUTO_REFILL_THRESHOLD = 2       # 触发补充的话题数阈值
 - `NAPCAT_WS_URL` / `NAPCAT_TOKEN` - Napcat WebSocket 地址和令牌
 - `ALLOWED_USERS` - 白名单 QQ 号列表（空列表允许所有用户）
 - `ALLOWED_GROUPS` - 白名单群号列表
-- `GLOBAL_SYSTEM_PROMPT` - 全局系统提示词（注入人格、输出格式规则、沙箱限制、表情规则）
-- `BLOCKED_COMMANDS` - 危险命令过滤列表（sudo、rm -rf、apt install 等）
+- `GLOBAL_SYSTEM_PROMPT` - 全局系统提示词
+- `BLOCKED_COMMANDS` - 危险命令过滤列表
 - `EMOJI_*` - 表情发送相关配置
+- `EMAIL_CONFIGS` - SMTP 邮件配置（从 secrets.json 读取）
+- `NETEASE_MUSIC_U` - 网易云音乐登录 Cookie（从 secrets.json 读取）
+- `BAIDU_OCR_CONFIG` - 百度 OCR 配置（从 secrets.json 读取）
+
+敏感配置存储在 `workspace/secrets.json`：
+```json
+{
+  "napcat_token": "xxx",
+  "email_configs": {...},
+  "netease_music_u": "xxx",
+  "baidu_ocr": {"api_key": "xxx", "secret_key": "xxx"}
+}
+```
 
 ## MCP 工具
 
 ### 内置 MCP 工具（通过 qq_mcp_server.py）
-
-Bot 提供 MCP 工具供 Claude 调用：
 
 | 工具 | 说明 |
 |------|------|
@@ -309,14 +373,33 @@ Bot 提供 MCP 工具供 Claude 调用：
 | `qq_send_image` | 发送本地图片到 QQ |
 | `qq_send_message` | 发送额外文本消息 |
 | `qq_download_image` | 从 URL 下载图片并发送到 QQ |
-| `qq_schedule_message` | 设置定时消息，支持中文时间表达式 |
+| `qq_generate_qrcode` | 生成二维码并发送到 QQ |
+| `qq_schedule_message` | 设置定时消息，支持中文时间表达式和周期性任务 |
 | `qq_list_scheduled_tasks` | 查看当前用户的定时任务列表 |
 | `qq_cancel_scheduled_task` | 取消定时任务 |
+| `qq_send_email` | 发送邮件 |
+| `netease_search_song` | 搜索网易云音乐歌曲 |
+| `netease_get_lyric` | 获取歌曲歌词 |
+| `netease_get_song_url` | 获取歌曲播放链接 |
+| `qq_ocr_image` | 图片文字识别（使用百度 OCR） |
+| `qq_recognize_speech` | 语音转文字（使用智谱 GLM-ASR） |
+| `qq_get_config` | 查看 Bot 配置状态 |
+| `qq_set_config` | 修改 Bot 配置 |
 
 这些工具通过环境变量获取当前用户 ID 和工作目录，无需手动传递：
 - `QQ_USER_ID` - 当前用户 QQ 号
 - `QQ_IS_GROUP` - 是否为群消息
 - `QQ_WORKSPACE` - 用户工作目录路径
+
+### 认证浏览器 MCP（auth_browser.py）
+
+| 工具 | 说明 |
+|------|------|
+| `auth_browser_save_cookies` | 保存网站 Cookies |
+| `auth_browser_fetch` | 使用 Cookies 访问登录态页面 |
+| `auth_browser_login` | 自动登录网站并保存 Cookies |
+| `auth_browser_list_sites` | 列出已保存 Cookies 的网站 |
+| `auth_browser_delete_cookies` | 删除网站 Cookies |
 
 ### 外部 MCP 工具
 
@@ -346,17 +429,29 @@ Bot 支持通过智谱 AI CogView 生成图片：
 
 默认使用 `cogview-4`，配置在 `/root/cogview-mcp/server.py` 中修改。
 
+## 网易云音乐
+
+Bot 支持网易云音乐相关功能：
+- 搜索歌曲：`netease_search_song`
+- 获取歌词：`netease_get_lyric`
+- 获取歌曲链接：`netease_get_song_url`
+
+需要配置 `NETEASE_MUSIC_U` Cookie（在 secrets.json 中）才能使用登录态功能。
+
 ## 依赖
 
 ```
 websockets>=12.0  # WebSocket 连接
-httpx             # HTTP 客户端（下载图片、发送 base64）
+httpx             # HTTP 客户端（下载图片、发送 base64、API 调用）
 mcp               # MCP Server 框架
+playwright        # 浏览器自动化（auth_browser.py 使用）
+requests          # HTTP 请求（百度 OCR 使用）
 ```
 
 安装依赖：
 ```bash
-pip install websockets httpx mcp
+pip install websockets httpx mcp playwright requests
+playwright install chromium  # 安装浏览器
 ```
 
 ## 常见问题排查
@@ -396,115 +491,38 @@ pkill -f simple_bot.py
 4. 检查触发时间是否已到
 5. 如果 Bot 重启，待执行任务会自动恢复
 
-### 定时任务重复执行
+### 主动聊天没有触发
 
-已通过 `_running_task_ids` 集合修复，如果仍有问题：
-1. 检查日志中是否有 "任务 xxx 到期，开始执行" 重复出现
-2. 检查 `workspace/scheduled_tasks.json` 中是否有重复任务
+1. 检查 `TOPIC_TRIGGER_ENABLED` 是否为 `True`
+2. 检查用户是否在静默时段（23:00-08:00）
+3. 检查 TRIGGERS.md 是否有待触发话题
+4. 检查用户是否正在对话（对话中不会触发）
+5. 检查 SCHEDULE.md 是否显示用户在忙碌
 
-## 2025-03-13 更新日志
+### OCR/语音识别失败
 
-### 记忆更新机制改用 sub-agent
+1. 检查 `BAIDU_OCR_CONFIG` 是否配置正确
+2. 检查百度 OCR API 是否有配额
+3. 语音识别使用智谱 GLM-ASR，与图片生成共用 API Key
 
-**问题**：之前使用 `[MEMORY:类型:内容]` 标签让 AI 输出，但 AI 经常不加标签，导致记忆不更新。
+## 架构设计原则
 
-**解决方案**：每次对话结束后，启动 sub-agent 自动更新 MEMORY.md：
+### 配置项集中管理
 
-```python
-# 在 simple_bot.py 中
-asyncio.create_task(self._update_memory_with_subagent(
-    session.working_dir,
-    message,      # 用户消息
-    full_response # AI 回复
-))
-```
+所有用户可配置项的元数据集中在 `config_schema.py` 定义：
+- 配置键名、显示名称、别名、类型、默认值、验证函数
+- 消除 `config.py`、`user_config.py`、`simple_bot.py` 中的重复定义
+- 新增配置项只需在 `CONFIG_SCHEMA` 中添加一条记录
 
-**sub-agent 工作流程**：
-1. 接收对话记录（用户消息 + AI 回复）
-2. 读取 MEMORY.md
-3. 判断是否有重要信息需要记录
-4. 用 Edit 工具更新对应部分（基本信息、喜好、重要事件、回忆）
-5. 没有重要信息则什么都不做
+### 敏感信息分离
 
-**配置**：
-- 使用全局锁 `_memory_update_lock` 防止并发更新
-- 超时时间：30 秒
+敏感配置（Token、API Key、Cookie 等）存储在 `workspace/secrets.json`：
+- 不提交到 Git（已加入 .gitignore）
+- 运行时通过 `_load_secrets()` 加载
+- 提供 `secrets.json.example` 作为模板
 
-### 话题记录改为 AI 直接编辑
+### 用户隔离
 
-**问题**：`[TOPIC:优先级:话题]` 标签也经常不被 AI 输出。
-
-**解决方案**：系统提示词引导 AI 发现话题时直接用 Edit 工具更新 TRIGGERS.md：
-
-```
-### 主动聊天话题（TRIGGERS.md）
-
-当发现可以主动找他聊天的话题时，用 Edit 工具添加到 TRIGGERS.md！
-
-示例：用户说"我最近开始健身了"
-→ 用 Edit 在 TRIGGERS.md 高优先级部分添加：- [ ] 最近健身练得怎么样
-```
-
-### 标签简化
-
-**删除的代码**：
-- `TRIGGER_TAG_PATTERN` - TOPIC 标签正则
-- `MEMORY_TAG_PATTERN` - MEMORY 标签正则
-- 标签解析方法
-- `_update_memory()` - 记忆更新方法（~150 行）
-- 相关辅助方法
-
-**保留的标签**：
-- `[EMOJI:情绪]` - 仍然使用标签方式，用于发送表情图片
-
-### MCP 文件发送修复
-
-**问题**：`qq_send_file` 返回心跳包/meta_event，而非 API 响应，导致判断发送失败。
-
-**解决方案**：在 WebSocket 响应中循环等待，直到收到匹配 `echo` 的真正响应：
-
-```python
-await ws.send(json.dumps(payload))
-
-# 等待响应（跳过心跳包等事件）
-while True:
-    response = await asyncio.wait_for(ws.recv(), timeout=60)
-    result = json.loads(response)
-    # 检查是否是我们的 API 响应（有 echo 字段且匹配）
-    if result.get("echo") == "mcp_send_file":
-        return result
-    # 跳过心跳包、meta_event 等
-```
-
-### 日志位置改进
-
-**问题**：日志写入到 `/tmp/bot.log`，Bot 无法读取自己的日志。
-
-**解决方案**：日志写入到用户目录 `workspace/user_{qq}/bot.log`：
-
-```python
-# config.py
-LOG_USER_ID = "3518852911"  # 日志写入到哪个用户目录
-
-# simple_bot.py
-class TeeOutput:
-    """同时输出到终端和文件"""
-    def write(self, message):
-        self.terminal.write(message)
-        self.log.write(message)
-        self.log.flush()
-```
-
-Bot 现在可以用 Read 工具读取自己的日志文件。
-
-### 系统提示词精简
-
-**删除**：
-- 人格设定部分（已由 SOUL.md 提供）
-- 冗余的 TOPIC/MEMORY 标签说明
-
-**保留**：
-- Bot 能力说明
-- 安全限制
-- EMOJI 标签规则
-- 记忆/话题编辑指引（引导用 Edit 工具）
+每个用户有独立的工作目录：
+- 会话、记忆、配置、文件完全隔离
+- MCP 工具通过环境变量获取用户信息，自动路由到正确目录

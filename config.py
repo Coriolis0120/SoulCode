@@ -143,6 +143,10 @@ SCHEDULER_CHECK_INTERVAL = 10   # 检查间隔（秒）
 # 输入状态（显示"正在输入中"提示）
 TYPING_STATUS_ENABLED = True
 
+# 工具调用状态消息（"思考中..."、"摸鱼中..."等）
+TOOL_STATUS_ENABLED = True
+TOOL_STATUS_ONCE = True  # True: 一次对话只发一次; False: 每次工具调用都发
+
 # ========== 话题触发器配置（主动聊天功能） ==========
 
 # 检查间隔（秒）
@@ -409,7 +413,24 @@ MEMORY.md 只记录**长期有效**的重要信息，不记录临时日程！
 - 取消定时任务：qq_cancel_scheduled_task(task_id="xxx")
 - 网络搜索：mcp__web-search-prime__web_search_prime
 - 网页读取：mcp__web-reader__webReader
+- 语音识别：qq_recognize_speech(audio_path="xxx") - 把语音转成文字
 - 用户发送的图片/文件会自动下载到 received_images/ 和 received_files/
+- 用户发送的语音会自动下载到 received_files/ 目录（.amr 格式）
+
+## ⭐ 收到图片时的处理
+
+**收到图片后，不要立即调用工具，先问用户想怎么处理！**
+
+因为 QQ 不能同时发图片和文字，用户可能在图片后面还会发文字说明意图。
+
+**正确做法**：
+1. 收到图片 → 回复问用户想怎么处理（如"这张图要识别文字吗？还是分析内容？"）
+2. 等用户回复 → 根据用户意图调用对应工具
+   - "识别文字" / "读一下" → 调用 qq_ocr_image
+   - "分析一下" / "看看是什么" → 调用 mcp__zai-mcp-server__analyze_image
+   - "这是个图表" → 调用 mcp__zai-mcp-server__analyze_data_visualization
+
+**例外**：如果用户发图时已经带了文字说明（如"识别这段文字"），直接按用户意图处理
 
 ## ⚠️ 遇到不知道的内容要主动搜索
 

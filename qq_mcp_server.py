@@ -97,7 +97,120 @@ def ocr_image(image_path: str) -> dict:
         return {"status": "ok", "text": text, "words_count": len(words_result)}
 
     except Exception as e:
-        return {"status": "failed", "error": f"OCR 识别失败: {str(e)}"}, BAIDU_OCR_CONFIG
+        return {"status": "failed", "error": f"OCR 识别失败: {str(e)}"}
+
+
+def convert_audio_to_wav(audio_path: str) -> str:
+    """将音频文件转换为 wav 格式（智谱 API 只支持 wav/mp3）
+
+    Args:
+        audio_path: 原始音频文件路径
+
+    Returns:
+        str: 转换后的 wav 文件路径，如果不需要转换则返回原路径
+    """
+    import subprocess
+    import tempfile
+
+    # 检查文件扩展名
+    ext = os.path.splitext(audio_path)[1].lower()
+
+    # wav 和 mp3 不需要转换
+    if ext in (".wav", ".mp3"):
+        return audio_path
+
+    # amr 或其他格式需要转换
+    try:
+        # 创建临时 wav 文件
+        temp_wav = audio_path.rsplit(".", 1)[0] + "_converted.wav"
+
+        # 使用 ffmpeg 转换
+        result = subprocess.run(
+            ["ffmpeg", "-y", "-i", audio_path, "-ar", "16000", "-ac", "1", temp_wav],
+            capture_output=True,
+            text=True,
+            timeout=30
+        )
+
+        if result.returncode != 0:
+            print(f"ffmpeg 转换失败: {result.stderr}")
+            return audio_path  # 返回原路径，让 API 报错
+
+        return temp_wav
+
+    except FileNotFoundError:
+        print("ffmpeg 未安装，无法转换音频格式")
+        return audio_path
+    except Exception as e:
+        print(f"音频转换失败: {e}")
+        return audio_path
+
+
+def recognize_speech(audio_path: str, format: str = "wav", rate: int = 16000) -> dict:
+    """使用智谱 GLM-ASR 将音频转换为文字
+
+    Args:
+        audio_path: 音频文件路径
+        format: 音频格式（wav/mp3/amr），默认 wav
+        rate: 采样率（仅用于转换），默认 16000
+
+    Returns:
+        dict: {"status": "ok", "text": "识别的文字"} 或 {"status": "failed", "error": "错误信息"}
+    """
+    import requests
+
+    # 检查智谱 API Key
+    api_key = os.environ.get("ZHIPUAI_API_KEY")
+    if not api_key:
+        return {"status": "failed", "error": "未配置智谱 API Key。请设置环境变量 ZHIPUAI_API_KEY"}
+
+    # 检查文件是否存在
+    if not os.path.exists(audio_path):
+        return {"status": "failed", "error": f"音频文件不存在: {audio_path}"}
+
+    # 检查文件大小（限制 10MB）
+    file_size = os.path.getsize(audio_path)
+    if file_size > 10 * 1024 * 1024:
+        return {"status": "failed", "error": "音频文件太大，请使用 60 秒以内的音频"}
+
+    try:
+        # 如果是 amr 格式，转换为 wav
+        actual_path = convert_audio_to_wav(audio_path)
+
+        # 读取音频文件
+        with open(actual_path, "rb") as f:
+            audio_data = f.read()
+
+        # 调用智谱语音识别 API
+        url = "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions"
+        headers = {
+            "Authorization": f"Bearer {api_key}"
+        }
+        files = {
+            "model": (None, "glm-asr-2512"),
+            "stream": (None, "false"),
+            "file": ("audio.wav", audio_data, "audio/wav")
+        }
+
+        response = requests.post(url, headers=headers, files=files, timeout=30)
+        result = response.json()
+
+        # 检查错误
+        if "error" in result:
+            return {"status": "failed", "error": f"语音识别错误: {result['error']}"}
+
+        # 提取识别结果
+        # 智谱返回格式: {"text": "识别的文字", "id": "...", "created": ...}
+        text = result.get("text", "")
+        if text:
+            return {"status": "ok", "text": text}
+
+        return {"status": "failed", "error": "未能识别出文字"}
+
+    except requests.exceptions.Timeout:
+        return {"status": "failed", "error": "语音识别超时，请稍后重试"}
+    except Exception as e:
+        return {"status": "failed", "error": f"语音识别失败: {str(e)}"}
 
 # 创建 MCP 服务器
 app = Server("qq-bot-tools")
@@ -812,6 +925,51 @@ async def list_tools() -> list[Tool]:
                 "required": ["image_path"]
             }
         ),
+        Tool(
+            name="qq_recognize_speech",
+            description="""识别音频文件中的语音并转换为文字（语音识别）。
+
+使用场景：
+- 用户发送语音消息后说"识别这段语音"
+- 用户说"把这段语音转成文字"
+- 用户说"帮我听一下这个录音"
+
+参数：
+- audio_path: 音频文件路径（用户发送的语音会自动下载到 received_files/ 目录）
+- format: 音频格式（wav/mp3/amr），默认自动检测
+- rate: 采样率（8000/16000），默认 16000
+
+支持的格式：
+- wav: 最常见的音频格式
+- mp3: 压缩音频格式
+- amr: QQ 语音格式（会自动转换为 wav）
+
+注意：
+- 音频时长限制 60 秒以内
+- 使用智谱 GLM-ASR-2512 模型（与图片生成共用 API Key）""",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "audio_path": {
+                        "type": "string",
+                        "description": "要识别的音频文件路径"
+                    },
+                    "format": {
+                        "type": "string",
+                        "description": "音频格式（pcm/wav/amr），默认自动检测",
+                        "enum": ["wav", "pcm", "amr"],
+                        "default": "wav"
+                    },
+                    "rate": {
+                        "type": "integer",
+                        "description": "采样率（8000 或 16000）",
+                        "enum": [8000, 16000],
+                        "default": 16000
+                    }
+                },
+                "required": ["audio_path"]
+            }
+        ),
     ]
 
 
@@ -1267,6 +1425,36 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             text = result.get("text", "")
             words_count = result.get("words_count", 0)
             return [TextContent(type="text", text=f"✅ OCR 识别完成\n\n识别到 {words_count} 行文字：\n\n{text}")]
+        else:
+            return [TextContent(type="text", text=f"❌ {result.get('error', '识别失败')}")]
+
+    elif name == "qq_recognize_speech":
+        audio_path = arguments.get("audio_path", "")
+        audio_format = arguments.get("format", "wav")
+        audio_rate = arguments.get("rate", 16000)
+
+        if not audio_path:
+            return [TextContent(type="text", text="❌ 请提供音频文件路径")]
+
+        # 处理相对路径
+        if not os.path.isabs(audio_path):
+            audio_path = os.path.join(workspace, audio_path)
+
+        # 检查文件是否存在
+        if not os.path.exists(audio_path):
+            return [TextContent(type="text", text=f"❌ 音频文件不存在: {audio_path}")]
+
+        # 根据文件扩展名推断格式
+        ext = os.path.splitext(audio_path)[1].lower().lstrip(".")
+        if ext in ("wav", "pcm", "amr"):
+            audio_format = ext
+
+        # 调用语音识别
+        result = recognize_speech(audio_path, format=audio_format, rate=audio_rate)
+
+        if result.get("status") == "ok":
+            text = result.get("text", "")
+            return [TextContent(type="text", text=f"✅ 语音识别完成\n\n{text}")]
         else:
             return [TextContent(type="text", text=f"❌ {result.get('error', '识别失败')}")]
 

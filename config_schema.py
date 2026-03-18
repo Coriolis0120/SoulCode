@@ -108,6 +108,14 @@ CONFIG_SCHEMA: List[ConfigField] = [
         type=bool,
         default=True,
     ),
+    ConfigField(
+        key="tool_status_enabled",
+        display_name="工具状态消息",
+        aliases=["tool_status", "工具状态", "状态消息"],
+        global_key="TOOL_STATUS_ENABLED",
+        type=bool,
+        default=True,
+    ),
 ]
 
 

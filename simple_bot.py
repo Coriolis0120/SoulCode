@@ -9,7 +9,7 @@ import sys
 import os
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 from collections import defaultdict
 
@@ -31,6 +31,7 @@ from config import (
     TOPIC_TRIGGER_ENABLED,
     LOG_FILE,
     TYPING_STATUS_ENABLED,
+    TOOL_STATUS_ONCE,
 )
 import random
 from session_manager import SessionManager
@@ -963,7 +964,7 @@ class SimpleClaudeBot:
 
     # 消息合并延迟（秒）
     MESSAGE_MERGE_DELAY = 5.0  # 纯文字消息
-    MESSAGE_MERGE_DELAY_MEDIA = 15.0  # 图片/文件消息
+    MESSAGE_MERGE_DELAY_MEDIA = 20.0  # 图片/文件消息
 
     def _event_has_media(self, event: dict) -> bool:
         """检查事件是否包含图片或文件"""
@@ -1124,6 +1125,18 @@ class SimpleClaudeBot:
                             "data": seg_data  # 包含 file_id 等信息
                         })
                         print(f"📎 收到文件: {file_name} (URL 类型: {'HTTP' if file_url.startswith('http') else '其他'})")
+                elif seg_type in ("record", "voice"):
+                    # 提取语音文件 URL
+                    voice_url = seg_data.get("url") or seg_data.get("file")
+                    voice_name = seg_data.get("name", f"voice_{len(file_urls)}.amr")
+                    if voice_url:
+                        file_urls.append({
+                            "url": voice_url,
+                            "name": voice_name,
+                            "data": seg_data,
+                            "is_voice": True  # 标记为语音文件
+                        })
+                        print(f"🎤 收到语音消息")
 
         message = "".join(text_parts).strip()
 
@@ -1161,15 +1174,25 @@ class SimpleClaudeBot:
 
         # 构建包含文件信息的消息
         file_info_parts = []
+        # 分离语音文件和普通文件
+        voice_files = [f for f in downloaded_files if f.endswith(('.amr', '.wav', '.pcm'))]
+        other_files = [f for f in downloaded_files if not f.endswith(('.amr', '.wav', '.pcm'))]
+
         if downloaded_images:
             file_info_parts.append(f"\n\n[用户发送了 {len(downloaded_images)} 张图片，已保存到:]")
             for img_path in downloaded_images:
                 file_info_parts.append(f"  图片路径: {img_path}")
             file_info_parts.append("请使用 Read 工具读取图片，或使用图片分析工具分析图片内容。")
 
-        if downloaded_files:
-            file_info_parts.append(f"\n\n[用户发送了 {len(downloaded_files)} 个文件，已保存到:]")
-            for file_path in downloaded_files:
+        if voice_files:
+            file_info_parts.append(f"\n\n[用户发送了 {len(voice_files)} 条语音，已保存到:]")
+            for voice_path in voice_files:
+                file_info_parts.append(f"  语音路径: {voice_path}")
+            file_info_parts.append("可以使用 qq_recognize_speech 工具识别语音内容（如用户要求识别语音）。")
+
+        if other_files:
+            file_info_parts.append(f"\n\n[用户发送了 {len(other_files)} 个文件，已保存到:]")
+            for file_path in other_files:
                 file_info_parts.append(f"  文件路径: {file_path}")
             file_info_parts.append("请使用 Read 工具读取文件内容。")
 
@@ -1252,6 +1275,7 @@ class SimpleClaudeBot:
         final_result = None  # result 类型的最终输出
         claude_session_id = None
         in_tool_call = False  # 是否在工具调用中（工具调用期间不收集文字）
+        tool_status_sent = False  # 是否已发送过工具状态消息
 
         async with user_lock:  # 获取用户锁，确保同一用户同一时间只有一个对话
             try:
@@ -1273,38 +1297,47 @@ class SimpleClaudeBot:
                         final_result = content
                         print(f"🎯 收到 result: {len(content)} 字符")
                     elif output_type == 'tool':
-                        # 工具调用时立即发送简短状态消息
+                        # 工具调用时发送简短状态消息
                         in_tool_call = True  # 标记进入工具调用模式，不再收集文字
                         tool_name = output.get('name', 'unknown')
                         tool_input = output.get('input', {})
 
-                        # 随机选择更人性化的状态消息
-                        human_status_messages = [
-                            "💭 思考中...",
-                            "🤔 想想...",
-                            "⚡ 工作中...",
-                            "💻 敲代码...",
-                            "🔧 处理中...",
-                            "📝 写东西...",
-                            "🎯 忙着呢...",
-                            "🌙 摸鱼中...",
-                            "☕ 摸会儿鱼...",
-                            "🧠 思考人生...",
-                            "✨ 精力充沛中...",
-                            "😴 有点困但还是在工作...",
-                            "🎮 一边玩游戏一边干活...",
-                            "📺 看剧摸鱼中...",
-                        ]
-                        status_msg = random.choice(human_status_messages)
+                        # 检查是否应该发送状态消息（使用用户配置）
+                        tool_status_enabled = self.user_config_manager.get(user_id, "tool_status_enabled", True)
+                        should_send_status = (
+                            tool_status_enabled and
+                            (not TOOL_STATUS_ONCE or not tool_status_sent)
+                        )
 
-                        # 立即发送状态消息
-                        if status_msg:
-                            print(f"📤 工具状态: {status_msg}")
-                            target_id = str(event.get("group_id")) if is_group else user_id
-                            if is_group:
-                                await self.send_group_msg(target_id, status_msg)
-                            else:
-                                await self.send_private_msg(target_id, status_msg)
+                        if should_send_status:
+                            # 随机选择更人性化的状态消息
+                            human_status_messages = [
+                                "💭 思考中...",
+                                "🤔 想想...",
+                                "⚡ 工作中...",
+                                "💻 敲代码...",
+                                "🔧 处理中...",
+                                "📝 写东西...",
+                                "🎯 忙着呢...",
+                                "🌙 摸鱼中...",
+                                "☕ 摸会儿鱼...",
+                                "🧠 思考人生...",
+                                "✨ 精力充沛中...",
+                                "😴 有点困但还是在工作...",
+                                "🎮 一边玩游戏一边干活...",
+                                "📺 看剧摸鱼中...",
+                            ]
+                            status_msg = random.choice(human_status_messages)
+
+                            # 发送状态消息
+                            if status_msg:
+                                print(f"📤 工具状态: {status_msg}")
+                                target_id = str(event.get("group_id")) if is_group else user_id
+                                if is_group:
+                                    await self.send_group_msg(target_id, status_msg)
+                                else:
+                                    await self.send_private_msg(target_id, status_msg)
+                                tool_status_sent = True  # 标记已发送
                     elif output_type == 'error':
                         text_parts.append(f"\n❌ 错误: {content}\n")
                     elif output_type == 'thinking':

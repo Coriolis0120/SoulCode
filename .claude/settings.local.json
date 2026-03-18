@@ -3,7 +3,28 @@
     "allow": [
       "Bash(pkill -9 -f \"simple_bot.py\" 2>/dev/null; sleep 1; echo \"已停止旧进程\")",
       "Bash(pkill -9 -f \"simple_bot.py\" 2>/dev/null; sleep 1; ps aux | grep simple_bot | grep -v grep || echo \"已清理所有进程\")",
-      "Bash(pkill -9 -f \"simple_bot.py\" 2>/dev/null || true)"
+      "Bash(pkill -9 -f \"simple_bot.py\" 2>/dev/null || true)",
+      "Bash(find src:*)",
+      "Bash(rm -rf /root/qq-bot-demo)",
+      "Bash(npx create-expo-app@51.0.0 qq-bot-demo --template blank-typescript --yes)",
+      "Bash(mkdir -p qq-bot-demo)",
+      "Bash(npm init:*)",
+      "Bash(npm install:*)",
+      "Bash(npx create-expo-app@latest qq-bot-demo --template blank -- --no-install)",
+      "Bash(curl -fsSL https://deb.nodesource.com/setup_20.x)",
+      "Bash(bash -)",
+      "Bash(npm -v)",
+      "Bash(/usr/bin/node -v)",
+      "Bash(hash -r)",
+      "Bash(source ~/.nvm/nvm.sh)",
+      "Bash(nvm install:*)",
+      "Bash(nvm use:*)",
+      "Bash(npx create-expo-app@latest qq-bot-demo --template blank-typescript --yes)",
+      "Bash(curl -s http://localhost:8085)",
+      "Bash(timeout 30 npx expo start --web --port 8085)",
+      "Bash(npx expo:*)",
+      "Bash(find /root/qq-bot-demo/src -type f -name *.ts*)",
+      "Bash(/dev/null cd:*)"
     ]
   }
 }

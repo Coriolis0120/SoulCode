@@ -89,11 +89,22 @@ def _parse_absolute_time(expression: str, now: datetime) -> Optional[float]:
 
     # 日期部分
     day_offset = 0
+    current_hour = now.hour
+
     if '明天' in expression:
-        day_offset = 1
+        # 凌晨 0-5 点说"明天"，通常指的是"今天白天"
+        # 因为用户可能还没睡，觉得过了零点还是"今天"
+        if 0 <= current_hour < 5:
+            day_offset = 0  # 当作今天
+        else:
+            day_offset = 1
         expression = expression.replace('明天', '')
     elif '后天' in expression:
-        day_offset = 2
+        # 凌晨 0-5 点说"后天"，应该是明天
+        if 0 <= current_hour < 5:
+            day_offset = 1
+        else:
+            day_offset = 2
         expression = expression.replace('后天', '')
     elif '今天' in expression:
         day_offset = 0
