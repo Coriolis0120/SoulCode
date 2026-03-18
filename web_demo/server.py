@@ -54,6 +54,32 @@ EXCLUDED_TOOLS = [
     "mcp__auth-browser__auth_browser_delete_cookies",
 ]
 
+# EMOJI 标签转换映射
+EMOJI_MAP = {
+    "开心": "😊", "高兴": "😊", "快乐": "😄",
+    "可爱": "🥰", "撒娇": "🥺", "卖萌": "😝",
+    "难过": "😢", "伤心": "😭", "委屈": "🥺",
+    "生气": "😠", "愤怒": "😤",
+    "惊讶": "😲", "震惊": "😱",
+    "思考": "🤔", "疑惑": "🤨",
+    "困": "😴", "累": "😩",
+    "调皮": "😜", "得意": "😏",
+    "害羞": "😳", "尴尬": "😅",
+    "爱心": "❤️", "喜欢": "💕",
+    "加油": "💪", "棒": "👍",
+    "再见": "👋", "晚安": "🌙",
+}
+
+import re
+EMOJI_PATTERN = re.compile(r'\[EMOJI:([^\]]+)\]')
+
+def convert_emoji_tags(text: str) -> str:
+    """将 [EMOJI:xxx] 标签转换为 emoji"""
+    def replace_tag(match):
+        emotion = match.group(1)
+        return EMOJI_MAP.get(emotion, "")
+    return EMOJI_PATTERN.sub(replace_tag, text)
+
 # 工具状态映射
 TOOL_STATUS_MAP = {
     "mcp__web-search-prime__web_search_prime": "🔍 正在搜索网络...",
@@ -118,6 +144,8 @@ async def websocket_endpoint(websocket: WebSocket):
                             # 文本内容，流式发送
                             content = output.get("content", "")
                             current_text += content
+                            # 转换 EMOJI 标签
+                            content = convert_emoji_tags(content)
                             await websocket.send_json({
                                 "type": "text",
                                 "content": content
@@ -164,7 +192,8 @@ async def websocket_endpoint(websocket: WebSocket):
                         "content": f"处理失败: {str(e)}"
                     })
 
-                # 发送完成信号
+                # 发送完成信号（转换 EMOJI 标签）
+                full_response = convert_emoji_tags(full_response)
                 await websocket.send_json({
                     "type": "done",
                     "content": full_response
